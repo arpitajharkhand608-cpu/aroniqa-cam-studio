@@ -1,0 +1,6 @@
+{
+  "name": "ProCam Reel Master",
+  "description": "Pro-grade Reels camera studio with adaptive 1GB-RAM recording, Instagram-safe H.264 export, teleprompter, and AI voiceover.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
