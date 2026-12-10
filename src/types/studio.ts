@@ -8,7 +8,22 @@ export type OverlayGuide = 'none' | 'grid' | 'ig-safe' | 'both';
 
 export type VoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
 
-export type SubtitleStyle = 'bold-pill' | 'lime-pop' | 'clean-shadow';
+export type SubtitleStyle =
+  | 'viral-gold'
+  | 'lime-pop'
+  | 'coral-sunset'
+  | 'luxury-serif'
+  | 'cyan-glow'
+  | 'bold-pill'
+  | 'clean-shadow';
+
+export type SubtitleFont = 'auto' | 'montserrat' | 'outfit' | 'playfair' | 'anton';
+
+export interface SubtitleAppearance {
+  style: SubtitleStyle;
+  font: SubtitleFont;
+  accentColor: string; // 'auto' or hex like '#FFE600'
+}
 
 export type SubtitleSource = 'speech' | 'teleprompter';
 
@@ -27,6 +42,8 @@ export interface SubtitleSettings {
   source: SubtitleSource;
   language: SubtitleLanguage;
   style: SubtitleStyle;
+  font: SubtitleFont;
+  accentColor: string;
 }
 
 export interface DeviceProfile {

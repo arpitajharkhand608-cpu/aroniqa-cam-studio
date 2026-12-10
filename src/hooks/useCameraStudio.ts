@@ -6,6 +6,7 @@ import type {
   PerformanceMode,
   RecordedClip,
   SubtitleCue,
+  SubtitleFont,
   SubtitleStyle,
   VoiceoverTrack,
 } from '../types/studio';
@@ -58,6 +59,8 @@ interface UseCameraStudioOptions {
   previewPaused?: boolean;
   subtitleBurnIn?: boolean;
   subtitleStyle?: SubtitleStyle;
+  subtitleFont?: SubtitleFont;
+  subtitleAccentColor?: string;
   liveSubtitleTextRef?: { current: string };
   companionStream?: MediaStream | null;
   companionLayout?: CompanionLayoutMode;
@@ -142,7 +145,9 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
     muteMicDuringVoiceover,
     previewPaused = false,
     subtitleBurnIn = false,
-    subtitleStyle = 'bold-pill',
+    subtitleStyle = 'viral-gold',
+    subtitleFont = 'auto',
+    subtitleAccentColor = 'auto',
     liveSubtitleTextRef,
     companionStream = null,
     companionLayout = 'none',
@@ -261,6 +266,8 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
     muteMicDuringVoiceover,
     subtitleBurnIn,
     subtitleStyle,
+    subtitleFont,
+    subtitleAccentColor,
     companionLayout,
     companionFacing,
   });
@@ -276,6 +283,8 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
     muteMicDuringVoiceover,
     subtitleBurnIn,
     subtitleStyle,
+    subtitleFont,
+    subtitleAccentColor,
     companionLayout,
     companionFacing,
   };
@@ -913,7 +922,11 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
       if (stateRef.current.subtitleBurnIn) {
         const capText = liveSubtitleTextRef?.current;
         if (capText) {
-          drawSubtitleOverlay(ctx, cw, ch, capText, stateRef.current.subtitleStyle);
+          drawSubtitleOverlay(ctx, cw, ch, capText, {
+            style: stateRef.current.subtitleStyle,
+            font: stateRef.current.subtitleFont,
+            accentColor: stateRef.current.subtitleAccentColor,
+          });
         }
       }
     };

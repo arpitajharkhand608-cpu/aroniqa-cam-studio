@@ -72,6 +72,7 @@ import type {
   PerformanceMode,
   RecordedClip,
   SubtitleCue,
+  SubtitleFont,
   SubtitleLanguage,
   SubtitleSettings,
   SubtitleStyle,
@@ -81,6 +82,11 @@ import type {
 import { COLOR_GRADE_FILTERS, detectDeviceProfile, formatDuration } from './utils/hardwareTier';
 import { extractPairCode, getInitialPairCodeFromWindow } from './utils/pairLink';
 import { deleteClipById, listClips, saveClip } from './utils/storage';
+import {
+  buildDomPreviewStyle,
+  resolveSubtitleVisuals,
+  splitCaptionHighlight,
+} from './utils/subtitleThemes';
 
 const SETTINGS_KEY = 'procam-studio-v2';
 const SCRIPT_STORAGE_KEY = 'procam-script-v2';
@@ -122,7 +128,9 @@ const DEFAULT_PREFS: SavedPreferences = {
     burnIn: false,
     source: 'speech',
     language: 'en-IN',
-    style: 'bold-pill',
+    style: 'viral-gold',
+    font: 'auto',
+    accentColor: 'auto',
   },
 };
 
@@ -131,7 +139,16 @@ const VALID_PERF = new Set<PerformanceMode>(['auto', 'lite-1gb', 'ig-master', 'w
 const VALID_GRADES = new Set<ColorGrade>(['natural', 'iphone-vivid', 'cinema-warm', 'crisp-studio']);
 const VALID_GUIDES = new Set<OverlayGuide>(['none', 'grid', 'ig-safe', 'both']);
 const VALID_SUB_LANGS = new Set<SubtitleLanguage>(['en-IN', 'hi-IN', 'en-US']);
-const VALID_SUB_STYLES = new Set<SubtitleStyle>(['bold-pill', 'lime-pop', 'clean-shadow']);
+const VALID_SUB_STYLES = new Set<SubtitleStyle>([
+  'viral-gold',
+  'lime-pop',
+  'coral-sunset',
+  'luxury-serif',
+  'cyan-glow',
+  'bold-pill',
+  'clean-shadow',
+]);
+const VALID_SUB_FONTS = new Set<SubtitleFont>(['auto', 'montserrat', 'outfit', 'playfair', 'anton']);
 
 function loadPreferences(): SavedPreferences {
   const lowRam = detectDeviceProfile().isLowRam;
@@ -211,6 +228,15 @@ function loadPreferences(): SavedPreferences {
           rawSub.style && VALID_SUB_STYLES.has(rawSub.style)
             ? rawSub.style
             : fallback.subtitles.style,
+        font:
+          rawSub.font && VALID_SUB_FONTS.has(rawSub.font)
+            ? rawSub.font
+            : fallback.subtitles.font,
+        accentColor:
+          typeof rawSub.accentColor === 'string' &&
+          (rawSub.accentColor === 'auto' || /^#[0-9a-fA-F]{6}$/.test(rawSub.accentColor))
+            ? rawSub.accentColor
+            : fallback.subtitles.accentColor,
       },
     };
   } catch {
@@ -370,6 +396,8 @@ export default function App() {
     previewPaused: Boolean(activeClip || showGallery || showScriptModal),
     subtitleBurnIn: prefs.subtitles.enabled && prefs.subtitles.burnIn,
     subtitleStyle: prefs.subtitles.style,
+    subtitleFont: prefs.subtitles.font,
+    subtitleAccentColor: prefs.subtitles.accentColor,
     liveSubtitleTextRef: liveCaptionTextRef,
     companionStream: effectiveCompanionStream,
     companionLayout: effectiveCompanionLayout,
@@ -1331,24 +1359,36 @@ export default function App() {
               )}
 
               {/* Live Preview Subtitle Pill (when Preview+.SRT mode active; Burn-in draws directly on canvas) */}
-              {prefs.subtitles.enabled && !prefs.subtitles.burnIn && liveCaptions.liveText && (
-                <div
-                  aria-live="polite"
-                  className="pointer-events-none absolute right-4 bottom-[24%] left-4 z-10 flex justify-center"
-                >
-                  <span
-                    className={`max-w-[88%] rounded-xl px-3.5 py-1.5 text-center text-sm font-extrabold leading-snug shadow-lg ${
-                      prefs.subtitles.style === 'lime-pop'
-                        ? 'bg-[#c8ff2e] text-black'
-                        : prefs.subtitles.style === 'clean-shadow'
-                          ? 'bg-transparent text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
-                          : 'border border-white/15 bg-black/80 text-white'
-                    }`}
+              {prefs.subtitles.enabled && !prefs.subtitles.burnIn && liveCaptions.liveText && (() => {
+                const visuals = resolveSubtitleVisuals(prefs.subtitles);
+                const cssProps = buildDomPreviewStyle(visuals);
+                const hasTwoTone =
+                  visuals.highlightColor.toLowerCase() !== visuals.textColor.toLowerCase();
+                const parts = hasTwoTone
+                  ? splitCaptionHighlight(liveCaptions.liveText)
+                  : { lead: liveCaptions.liveText, accent: '' };
+                return (
+                  <div
+                    aria-live="polite"
+                    className="pointer-events-none absolute right-[8%] bottom-[24%] left-[8%] z-10 flex justify-center"
                   >
-                    {liveCaptions.liveText}
-                  </span>
-                </div>
-              )}
+                    <span
+                      style={cssProps}
+                      className={`max-w-full break-words rounded-xl text-center text-sm leading-snug ${
+                        visuals.bgType === 'none' ? 'px-2 py-1' : 'px-3.5 py-1.5 shadow-lg'
+                      }`}
+                    >
+                      {parts.lead}
+                      {parts.accent && (
+                        <>
+                          {parts.lead ? ' ' : ''}
+                          <span style={{ color: visuals.highlightColor }}>{parts.accent}</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {/* Draggable Teleprompter moved to stageWrapRef so narrow stages don't clip it */}
 
@@ -2065,7 +2105,10 @@ export default function App() {
             allowDelete={!!activeClip?.fromGallery}
             defaultLanguage={prefs.subtitles.language}
             defaultStyle={prefs.subtitles.style}
+            defaultFont={prefs.subtitles.font}
+            defaultAccentColor={prefs.subtitles.accentColor}
             onSubtitlesUpdated={handleClipSubtitlesUpdated}
+            onAppearanceChange={updateSubtitles}
             onClose={() => {
               setActiveClip(null);
               studio.ensurePreviewActive();

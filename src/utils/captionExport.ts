@@ -1,12 +1,14 @@
-import type { RecordedClip, SubtitleCue, SubtitleStyle } from '../types/studio';
+import type { RecordedClip, SubtitleAppearance, SubtitleCue, SubtitleStyle } from '../types/studio';
 import { getSupportedRecordingMimes } from './hardwareTier';
 import { repairMp4FirstChunkDuration } from './mp4Fix';
 import { drawSubtitleOverlay } from './subtitles';
+import { normalizeSubtitleAppearance } from './subtitleThemes';
 
 export interface CaptionExportOptions {
   clip: RecordedClip;
   cues: SubtitleCue[];
-  style: SubtitleStyle;
+  style?: SubtitleStyle;
+  appearance?: SubtitleAppearance;
   onProgress?: (pct: number, currentSec: number, totalSec: number) => void;
   signal?: AbortSignal;
 }
@@ -47,7 +49,8 @@ function computeTargetDimensions(rawW: number, rawH: number): { width: number; h
  * preserving the original audio track and MP4 container duration metadata.
  */
 export async function exportVideoWithCaptions(options: CaptionExportOptions): Promise<RecordedClip> {
-  const { clip, cues, style, onProgress, signal } = options;
+  const { clip, cues, style, appearance, onProgress, signal } = options;
+  const resolvedAppearance = normalizeSubtitleAppearance(appearance || style);
   if (!cues.length) {
     throw new Error('Generate or record captions first before exporting with captions.');
   }
@@ -154,6 +157,13 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       }
     });
 
+    if (document.fonts?.ready) {
+      await Promise.race([
+        document.fonts.ready.catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 500)),
+      ]);
+    }
+
     const totalSec =
       Number.isFinite(vid.duration) && vid.duration > 0.2 ? vid.duration : Math.max(0.5, clip.duration);
 
@@ -234,7 +244,7 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       ctx.drawImage(vid, 0, 0, width, height);
       const cueText = findActiveCueText(cues, vid.currentTime || 0);
       if (cueText) {
-        drawSubtitleOverlay(ctx, width, height, cueText, style);
+        drawSubtitleOverlay(ctx, width, height, cueText, resolvedAppearance);
       }
     };
 
@@ -342,7 +352,7 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
     const baseName = clip.name.replace(/\.(mp4|webm)$/i, '');
     return {
       ...clip,
-      id: `${clip.id}-captioned-${style}`,
+      id: `${clip.id}-captioned-${resolvedAppearance.style}-${resolvedAppearance.font}-${resolvedAppearance.accentColor}`,
       name: `${baseName}_captions.${ext}`,
       mime: outMime,
       size: outBlob.size,

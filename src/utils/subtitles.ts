@@ -1,4 +1,5 @@
-import type { SubtitleCue, SubtitleStyle } from '../types/studio';
+import type { SubtitleAppearance, SubtitleCue, SubtitleStyle } from '../types/studio';
+import { resolveSubtitleVisuals, splitCaptionHighlight } from './subtitleThemes';
 
 function pad2(n: number): string {
   return String(Math.floor(n)).padStart(2, '0');
@@ -335,29 +336,30 @@ function drawRoundedRectPath(
 
 /**
  * Draws crisp, upright Reels-friendly captions cleanly above Instagram's bottom caption safe-zone.
- * Called AFTER ctx.restore() so selfie mirroring never flips subtitle text backwards.
+ * Supports trending creator fonts, auto color combinations, gradient pills, and two-tone highlights.
  */
 export function drawSubtitleOverlay(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   rawText: string,
-  style: SubtitleStyle,
+  appearanceOrStyle: SubtitleStyle | SubtitleAppearance,
 ) {
   const clean = rawText.trim();
   if (!clean) return;
 
-  // Show the trailing ~90 characters so long speech stays punchy & readable
-  const display = clean.length > 92 ? `…${clean.slice(clean.length - 90).trimStart()}` : clean;
+  const visuals = resolveSubtitleVisuals(appearanceOrStyle);
+  const rawDisplay = clean.length > 92 ? `…${clean.slice(clean.length - 90).trimStart()}` : clean;
+  const display = visuals.uppercase ? rawDisplay.toUpperCase() : rawDisplay;
 
   const baseDim = Math.min(width, height);
-  const fontSize = Math.max(22, Math.round(baseDim * 0.044));
+  const fontSize = Math.max(22, Math.round(baseDim * (visuals.uppercase ? 0.047 : 0.044)));
   const lineHeight = Math.round(fontSize * 1.28);
   const maxBoxWidth = Math.round(width * 0.84);
 
   ctx.save();
-  ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif`;
-  ctx.textAlign = 'center';
+  const italicPrefix = visuals.italic ? 'italic ' : '';
+  ctx.font = `${italicPrefix}${visuals.fontWeight} ${fontSize}px ${visuals.fontFamily}`;
   ctx.textBaseline = 'middle';
 
   const lines = wrapCaptionLines(ctx, display, maxBoxWidth - fontSize * 1.1, 2);
@@ -377,42 +379,80 @@ export function drawSubtitleOverlay(
   const boxW = Math.min(maxBoxWidth, Math.ceil(widest + padX * 2));
   const boxH = lines.length * lineHeight + padY * 2;
 
-  // Position safely above Instagram Reels bottom caption HUD (~73% height on 9:16, ~82% on landscape)
+  // Position safely above Instagram Reels bottom caption HUD (~72% height on 9:16, ~82% on landscape)
   const isPortrait = height > width;
   const centerY = Math.round(height * (isPortrait ? 0.72 : 0.82));
   const boxX = Math.round((width - boxW) / 2);
-  const boxY = Math.round(centerY - boxH / 2);
+  const minBoxY = Math.round(height * 0.06);
+  const maxBoxY = Math.max(minBoxY, height - boxH - minBoxY);
+  const boxY = Math.max(minBoxY, Math.min(maxBoxY, Math.round(centerY - boxH / 2)));
+  const maxTextWidth = Math.max(40, boxW - padX * 2);
 
-  if (style === 'bold-pill') {
-    ctx.fillStyle = 'rgba(7, 7, 11, 0.78)';
-    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.45));
+  if (visuals.bgType === 'gradient') {
+    const grad = ctx.createLinearGradient(boxX, boxY, boxX + boxW, boxY + boxH);
+    grad.addColorStop(0, visuals.bgStart);
+    grad.addColorStop(1, visuals.bgEnd);
+    ctx.fillStyle = grad;
+    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.44));
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  } else if (visuals.bgType === 'solid' || visuals.bgType === 'glass') {
+    ctx.fillStyle = visuals.bgStart;
+    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.44));
+    ctx.fill();
+  }
+
+  if (visuals.borderColor && visuals.bgType !== 'none') {
+    ctx.strokeStyle = visuals.borderColor;
     ctx.lineWidth = Math.max(1.5, Math.round(fontSize * 0.05));
     ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-  } else if (style === 'lime-pop') {
-    ctx.fillStyle = '#c8ff2e';
-    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, Math.round(fontSize * 0.42));
-    ctx.fill();
-    ctx.fillStyle = '#070709';
-  } else {
-    // clean-shadow: crisp outline + deep shadow, zero pill background
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
-    ctx.shadowBlur = Math.round(fontSize * 0.28);
-    ctx.shadowOffsetY = Math.round(fontSize * 0.08);
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
-    ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.18));
-    ctx.lineJoin = 'round';
-    ctx.fillStyle = '#ffffff';
   }
+
+  if (visuals.bgType === 'none') {
+    ctx.shadowColor = visuals.glowColor || 'rgba(0, 0, 0, 0.9)';
+    ctx.shadowBlur = visuals.glowColor && visuals.glowColor.startsWith('#')
+      ? Math.round(fontSize * 0.38)
+      : Math.round(fontSize * 0.28);
+    ctx.shadowOffsetY = Math.round(fontSize * 0.08);
+  }
+
+  const hasTwoTone = visuals.highlightColor.toLowerCase() !== visuals.textColor.toLowerCase();
 
   for (let i = 0; i < lines.length; i++) {
     const y = boxY + padY + lineHeight * (i + 0.5);
-    if (style === 'clean-shadow') {
-      ctx.strokeText(lines[i], width / 2, y);
+    const isLastLine = i === lines.length - 1;
+    const parts = hasTwoTone && isLastLine ? splitCaptionHighlight(lines[i]) : null;
+
+    if (parts && parts.lead && parts.accent) {
+      const leadText = `${parts.lead} `;
+      const leadW = ctx.measureText(leadText).width;
+      const accentW = ctx.measureText(parts.accent).width;
+      const totalW = leadW + accentW;
+      const scale = totalW > maxTextWidth ? maxTextWidth / totalW : 1;
+      const startX = width / 2 - (totalW * scale) / 2;
+
+      ctx.textAlign = 'left';
+      if (visuals.strokeColor) {
+        ctx.strokeStyle = visuals.strokeColor;
+        ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.18));
+        ctx.lineJoin = 'round';
+        ctx.strokeText(leadText, startX, y, Math.max(20, leadW * scale));
+        ctx.strokeText(parts.accent, startX + leadW * scale, y, Math.max(20, accentW * scale));
+      }
+      ctx.fillStyle = visuals.textColor;
+      ctx.fillText(leadText, startX, y, Math.max(20, leadW * scale));
+      ctx.fillStyle = visuals.highlightColor;
+      ctx.fillText(parts.accent, startX + leadW * scale, y, Math.max(20, accentW * scale));
+    } else {
+      ctx.textAlign = 'center';
+      if (visuals.strokeColor) {
+        ctx.strokeStyle = visuals.strokeColor;
+        ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.18));
+        ctx.lineJoin = 'round';
+        ctx.strokeText(lines[i], width / 2, y, maxTextWidth);
+      }
+      ctx.fillStyle = hasTwoTone && isLastLine ? visuals.highlightColor : visuals.textColor;
+      ctx.fillText(lines[i], width / 2, y, maxTextWidth);
     }
-    ctx.fillText(lines[i], width / 2, y);
   }
 
   ctx.restore();

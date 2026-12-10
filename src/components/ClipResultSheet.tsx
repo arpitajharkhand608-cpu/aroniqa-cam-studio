@@ -7,12 +7,20 @@ import {
   Download,
   FileVideo,
   Loader2,
+  Palette,
   Share2,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import type { RecordedClip, SubtitleCue, SubtitleLanguage, SubtitleStyle } from '../types/studio';
+import type {
+  RecordedClip,
+  SubtitleAppearance,
+  SubtitleCue,
+  SubtitleFont,
+  SubtitleLanguage,
+  SubtitleStyle,
+} from '../types/studio';
 import { exportVideoWithCaptions } from '../utils/captionExport';
 import { formatBytes, formatDuration } from '../utils/hardwareTier';
 import {
@@ -21,13 +29,25 @@ import {
   parseTimestampedTranscriptToCues,
   type ExtractedWavChunk,
 } from '../utils/subtitles';
+import {
+  buildDomPreviewStyle,
+  getAutoNextTrendingPreset,
+  resolveSubtitleVisuals,
+  splitCaptionHighlight,
+  SUBTITLE_COLOR_SWATCHES,
+  SUBTITLE_FONTS,
+  SUBTITLE_PRESETS,
+} from '../utils/subtitleThemes';
 
 interface ClipResultSheetProps {
   clip: RecordedClip | null;
   allowDelete?: boolean;
   defaultLanguage?: SubtitleLanguage;
   defaultStyle?: SubtitleStyle;
+  defaultFont?: SubtitleFont;
+  defaultAccentColor?: string;
   onSubtitlesUpdated?: (clipId: string, cues: SubtitleCue[]) => void;
+  onAppearanceChange?: (appearance: SubtitleAppearance) => void;
   onClose: () => void;
   onDeleted?: (id: string) => void;
   onToast: (msg: string) => void;
@@ -39,18 +59,15 @@ function isMobileDevice(): boolean {
 
 const IG_REELS_MAX_SECONDS = 15 * 60;
 
-const STYLE_LABELS: Record<SubtitleStyle, string> = {
-  'bold-pill': 'Bold Pill',
-  'lime-pop': 'Lime Pop',
-  'clean-shadow': 'Clean Shadow',
-};
-
 export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   clip,
   allowDelete = false,
   defaultLanguage = 'en-IN',
-  defaultStyle = 'bold-pill',
+  defaultStyle = 'viral-gold',
+  defaultFont = 'auto',
+  defaultAccentColor = 'auto',
   onSubtitlesUpdated,
+  onAppearanceChange,
   onClose,
   onDeleted,
   onToast,
@@ -66,6 +83,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   const [activeCueText, setActiveCueText] = useState('');
   const [captionLang, setCaptionLang] = useState<SubtitleLanguage>(defaultLanguage);
   const [captionStyle, setCaptionStyle] = useState<SubtitleStyle>(defaultStyle);
+  const [captionFont, setCaptionFont] = useState<SubtitleFont>(defaultFont);
+  const [captionColor, setCaptionColor] = useState<string>(defaultAccentColor);
   const [isGeneratingCaptions, setIsGeneratingCaptions] = useState(false);
   const [captionStatus, setCaptionStatus] = useState('');
   const [captionError, setCaptionError] = useState('');
@@ -77,8 +96,29 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     null,
   );
 
+  const [videoFrameBox, setVideoFrameBox] = useState<{ width: number; height: number } | null>(null);
+
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+
+  const measureVideoFrameBox = () => {
+    const vid = previewVideoRef.current;
+    if (!vid || !clip) return;
+    const vw = vid.videoWidth || clip.width || 1080;
+    const vh = vid.videoHeight || clip.height || 1920;
+    const bw = vid.clientWidth;
+    const bh = vid.clientHeight;
+    if (bw > 0 && bh > 0 && vw > 0 && vh > 0) {
+      const scale = Math.min(bw / vw, bh / vh);
+      const nextW = Math.max(1, Math.round(vw * scale));
+      const nextH = Math.max(1, Math.round(vh * scale));
+      setVideoFrameBox((prev) =>
+        prev && prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH },
+      );
+    }
+  };
 
   useEffect(() => {
     exportAbortRef.current?.abort();
@@ -93,6 +133,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setActiveCueText('');
     setCaptionLang(defaultLanguage);
     setCaptionStyle(defaultStyle);
+    setCaptionFont(defaultFont);
+    setCaptionColor(defaultAccentColor);
     setIsGeneratingCaptions(false);
     setCaptionStatus('');
     setCaptionError('');
@@ -100,6 +142,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setCaptionedCacheKey('');
     setIsExportingCaptioned(false);
     setExportProgress(null);
+    setVideoFrameBox(null);
 
     if (!clip || !(clip.blob instanceof Blob)) {
       setVideoUrl('');
@@ -122,16 +165,78 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
       }
       URL.revokeObjectURL(url);
     };
-  }, [clip, defaultLanguage, defaultStyle]);
+  }, [clip, defaultAccentColor, defaultFont, defaultLanguage, defaultStyle]);
+
+  useEffect(() => {
+    const vid = previewVideoRef.current;
+    if (!vid || !videoUrl || !clip) return;
+    const measure = () => {
+      const vw = vid.videoWidth || clip.width || 1080;
+      const vh = vid.videoHeight || clip.height || 1920;
+      const bw = vid.clientWidth;
+      const bh = vid.clientHeight;
+      if (bw > 0 && bh > 0 && vw > 0 && vh > 0) {
+        const scale = Math.min(bw / vw, bh / vh);
+        const nextW = Math.max(1, Math.round(vw * scale));
+        const nextH = Math.max(1, Math.round(vh * scale));
+        setVideoFrameBox((prev) =>
+          prev && prev.width === nextW && prev.height === nextH
+            ? prev
+            : { width: nextW, height: nextH },
+        );
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(vid);
+    return () => ro.disconnect();
+  }, [videoUrl, clip?.id, clip?.width, clip?.height]);
+
+  const currentAppearance: SubtitleAppearance = useMemo(
+    () => ({
+      style: captionStyle,
+      font: captionFont,
+      accentColor: captionColor,
+    }),
+    [captionColor, captionFont, captionStyle],
+  );
+
+  const resolvedVisuals = useMemo(
+    () => resolveSubtitleVisuals(currentAppearance),
+    [currentAppearance],
+  );
+
+  const previewTextStyle = useMemo(
+    () => buildDomPreviewStyle(resolvedVisuals),
+    [resolvedVisuals],
+  );
 
   const cuesCacheKey = useMemo(() => {
     if (!clip || !cues.length) return '';
     const first = cues[0]?.text || '';
     const last = cues[cues.length - 1]?.text || '';
-    return `${clip.id}:${captionStyle}:${cues.length}:${first}:${last}`;
-  }, [captionStyle, clip, cues]);
+    return `${clip.id}:${captionStyle}:${captionFont}:${captionColor}:${cues.length}:${first}:${last}`;
+  }, [captionColor, captionFont, captionStyle, clip, cues]);
 
   const hasCachedCaptioned = Boolean(captionedClip && captionedCacheKey === cuesCacheKey);
+  const activeStyleLabel =
+    SUBTITLE_PRESETS.find((p) => p.key === captionStyle)?.label || captionStyle;
+
+  const updateAppearance = (patch: Partial<SubtitleAppearance>) => {
+    setShareMenuTarget(null);
+    const nextStyle = patch.style ?? captionStyle;
+    const nextFont = patch.font ?? captionFont;
+    const nextColor = patch.accentColor ?? captionColor;
+    if (patch.style !== undefined) setCaptionStyle(patch.style);
+    if (patch.font !== undefined) setCaptionFont(patch.font);
+    if (patch.accentColor !== undefined) setCaptionColor(patch.accentColor);
+    onAppearanceChange?.({
+      style: nextStyle,
+      font: nextFont,
+      accentColor: nextColor,
+    });
+  };
 
   if (!clip || !(clip.blob instanceof Blob)) return null;
 
@@ -164,7 +269,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     onToast(
       customToast ||
         (isCaptioned
-          ? `Saved Captioned ${target.isMp4 ? 'MP4' : 'Video'} (${STYLE_LABELS[captionStyle]})`
+          ? `Saved Captioned ${target.isMp4 ? 'MP4' : 'Video'} (${activeStyleLabel})`
           : target.isMp4
             ? 'Raw Master MP4 saved to Downloads (0% compression)'
             : 'Raw Video saved to Downloads'),
@@ -192,7 +297,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
       const rendered = await exportVideoWithCaptions({
         clip,
         cues,
-        style: captionStyle,
+        appearance: currentAppearance,
         signal: controller.signal,
         onProgress: (pct, cur, total) => setExportProgress({ pct, cur, total }),
       });
@@ -413,270 +518,529 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-t-3xl border border-white/10 bg-[#131317] px-4 pt-3 pb-safe sm:px-5 md:rounded-2xl md:p-6 max-h-[92dvh] overflow-y-auto overflow-x-hidden"
+        className="flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#131317] md:rounded-2xl max-h-[92dvh]"
       >
-        <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 md:hidden" />
+        {/* Pinned Header */}
+        <div className="shrink-0 border-b border-white/10 px-4 pt-3 pb-3 sm:px-5 md:px-6 md:pt-4">
+          <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-white/20 md:hidden" />
 
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="truncate font-display text-base font-bold text-white">
-              {allowDelete ? clip.name : 'Reel Ready'}
-            </h2>
-            <p className="mt-0.5 font-mono-num text-xs text-white/60">
-              {clip.width}×{clip.height} · {clip.fps} FPS
-              {bitrateMbps ? ` · ${bitrateMbps}` : ''} · {formatBytes(clip.size)} ·{' '}
-              {clip.isMp4 ? 'H.264 MP4' : 'WebM'}
-            </p>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-base font-bold text-white">
+                {allowDelete ? clip.name : 'Reel Ready'}
+              </h2>
+              <p className="mt-0.5 truncate font-mono-num text-xs text-white/60">
+                {clip.width}×{clip.height} · {clip.fps} FPS
+                {bitrateMbps ? ` · ${bitrateMbps}` : ''} · {formatBytes(clip.size)} ·{' '}
+                {clip.isMp4 ? 'H.264 MP4' : 'WebM'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAttemptClose}
+              aria-label="Close preview"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/12 text-white/80 hover:bg-white/10"
+            >
+              <X className="h-5 w-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleAttemptClose}
-            aria-label="Close preview"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/12 text-white/80 hover:bg-white/10"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
-        {confirmDiscardLarge && (
-          <div className="mb-3 rounded-2xl border border-amber-400/50 bg-amber-500/15 p-3 text-left">
-            <div className="flex items-start gap-2 text-xs text-amber-100">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-              <div>
-                <p className="font-bold text-amber-200">
-                  Long Master ({formatBytes(clip.size)}) abhi phone me save nahi hui hai!
-                </p>
-                <p className="mt-0.5 text-[11px] text-white/80">
-                  250 MB+ files browser Gallery me save nahi hoti — band karne se pehle Download dabayein.
-                </p>
+        {/* Scrollable Middle Content */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 sm:px-5 md:px-6 space-y-3">
+          {confirmDiscardLarge && (
+            <div className="rounded-2xl border border-amber-400/50 bg-amber-500/15 p-3 text-left">
+              <div className="flex items-start gap-2 text-xs text-amber-100">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <div>
+                  <p className="font-bold text-amber-200">
+                    Long Master ({formatBytes(clip.size)}) abhi phone me save nahi hui hai!
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-white/80">
+                    250 MB+ files browser Gallery me save nahi hoti — band karne se pehle Download dabayein.
+                  </p>
+                </div>
+              </div>
+              <div className="mt-2.5 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadRaw()}
+                  className="flex-1 rounded-xl bg-[#c8ff2e] px-3 py-2 text-xs font-bold text-black hover:bg-[#d5ff5c]"
+                >
+                  Download Raw MP4
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportAbortRef.current?.abort();
+                    onClose();
+                  }}
+                  className="rounded-xl border border-white/20 bg-black/40 px-3 py-2 text-xs font-semibold text-white/80 hover:text-white"
+                >
+                  Discard &amp; Close
+                </button>
               </div>
             </div>
-            <div className="mt-2.5 flex gap-2">
+          )}
+
+          {videoUrl && (
+            <div className="relative overflow-hidden rounded-2xl bg-black">
+              <video
+                ref={previewVideoRef}
+                src={videoUrl}
+                poster={clip.thumb || undefined}
+                controls
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0.2) {
+                    setVerifiedDuration(d);
+                  }
+                  measureVideoFrameBox();
+                }}
+                onTimeUpdate={(e) => syncCueAtTime(e.currentTarget.currentTime)}
+                onSeeked={(e) => syncCueAtTime(e.currentTarget.currentTime)}
+                className="max-h-[30vh] sm:max-h-[34vh] w-full bg-black object-contain"
+              />
+              {showPreviewCaptions &&
+                (activeCueText || (cues.length > 0 ? cues[0].text : '')) &&
+                videoFrameBox &&
+                videoFrameBox.width > 0 && (() => {
+                  const previewRaw = activeCueText || (cues.length > 0 ? cues[0].text : '');
+                  const hasTwoTone =
+                    resolvedVisuals.highlightColor.toLowerCase() !==
+                    resolvedVisuals.textColor.toLowerCase();
+                  const parts = hasTwoTone
+                    ? splitCaptionHighlight(previewRaw)
+                    : { lead: previewRaw, accent: '' };
+                  return (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                      <div
+                        style={{
+                          width: `${videoFrameBox.width}px`,
+                          height: `${videoFrameBox.height}px`,
+                        }}
+                        className="relative overflow-hidden"
+                      >
+                        <div
+                          style={{
+                            bottom: `${Math.max(52, Math.round(videoFrameBox.height * 0.25))}px`,
+                          }}
+                          className="absolute right-[8%] left-[8%] flex justify-center"
+                        >
+                          <span
+                            style={{
+                              ...previewTextStyle,
+                              fontSize: `${Math.max(
+                                9.5,
+                                Math.min(13.5, videoFrameBox.width * (resolvedVisuals.uppercase ? 0.06 : 0.056)),
+                              ).toFixed(1)}px`,
+                            }}
+                            className={`max-w-full break-words rounded-md text-center leading-tight ${
+                              resolvedVisuals.bgType === 'none' ? 'px-1 py-0.5' : 'px-2 py-0.5 shadow-lg'
+                            }`}
+                          >
+                            {parts.lead}
+                            {parts.accent && (
+                              <>
+                                {parts.lead ? ' ' : ''}
+                                <span style={{ color: resolvedVisuals.highlightColor }}>
+                                  {parts.accent}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-white/[0.05] px-2 py-2">
+              <span className="block text-[11px] text-white/50">
+                {verifiedDuration !== null ? 'Verified Length' : 'Duration'}
+              </span>
+              <span
+                className={`font-mono-num text-xs font-bold ${
+                  durationMismatch ? 'text-amber-400' : 'text-white'
+                }`}
+              >
+                {formatDuration(displayDuration)}
+              </span>
+            </div>
+            <div className="rounded-xl bg-white/[0.05] px-2 py-2">
+              <span className="block text-[11px] text-white/50">Bitrate</span>
+              <span className="font-mono-num text-xs font-bold text-white">{bitrateMbps || `${clip.fps} FPS`}</span>
+            </div>
+            <div className="rounded-xl bg-white/[0.05] px-2 py-2">
+              <span className="block text-[11px] text-white/50">Format</span>
+              <span className={`block truncate text-xs font-bold ${clip.isMp4 ? 'text-[#c8ff2e]' : 'text-amber-400'}`}>
+                {clip.isMp4 ? 'IG H.264 MP4' : 'WebM'}
+              </span>
+            </div>
+          </div>
+
+          {durationMismatch && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <p>
+                Video container plays <span className="font-semibold text-white">{formatDuration(displayDuration)}</span>{' '}
+                (timer was {formatDuration(clip.duration)}). Check preview before uploading.
+              </p>
+            </div>
+          )}
+
+          {/* Subtitles, Style & AI .SRT Generator */}
+          <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Captions className="h-4 w-4 text-[#c8ff2e]" />
+                <span className="text-xs font-semibold text-white">Captions &amp; .SRT</span>
+              </div>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { k: 'en-IN', label: 'Hinglish' },
+                    { k: 'hi-IN', label: 'Hindi' },
+                    { k: 'en-US', label: 'Eng' },
+                  ] as Array<{ k: SubtitleLanguage; label: string }>
+                ).map((lang) => (
+                  <button
+                    key={lang.k}
+                    type="button"
+                    disabled={isGeneratingCaptions || isExportingCaptioned}
+                    onClick={() => setCaptionLang(lang.k)}
+                    className={`h-7 rounded-md px-2 text-[11px] font-semibold transition-colors ${
+                      captionLang === lang.k
+                        ? 'bg-white text-black'
+                        : 'bg-white/10 text-white/70 hover:text-white'
+                    }`}
+                  >
+                    {lang.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleDownloadRaw()}
-                className="flex-1 rounded-xl bg-[#c8ff2e] px-3 py-2 text-xs font-bold text-black hover:bg-[#d5ff5c]"
+                disabled={isGeneratingCaptions || isExportingCaptioned}
+                onClick={handleGenerateAiCaptions}
+                className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black transition-colors hover:bg-[#d5ff5c] disabled:opacity-60 whitespace-nowrap"
               >
-                Download Raw MP4
+                {isGeneratingCaptions ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{captionStatus || 'Generating...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{cues.length > 0 ? 'Regenerate AI Captions' : 'Generate AI Captions'}</span>
+                  </>
+                )}
+              </button>
+
+              {cues.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSrt}
+                    className="flex h-10 items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#c8ff2e]" />
+                    <span>.SRT</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyCaptions}
+                    aria-label="Copy captions text"
+                    title="Copy captions text"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-black/40 text-white/80 hover:bg-white/10"
+                  >
+                    <Copy className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPreviewCaptions((v) => !v)}
+                    className={`flex h-10 items-center rounded-xl border px-3 text-xs font-bold transition-colors ${
+                      showPreviewCaptions
+                        ? 'border-[#c8ff2e]/60 bg-[#c8ff2e]/15 text-[#c8ff2e]'
+                        : 'border-white/15 bg-black/40 text-white/60'
+                    }`}
+                  >
+                    CC
+                  </button>
+                </>
+              )}
+            </div>
+
+            {cues.length > 0 && (
+              <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-white/70">Trending Styles</span>
+                  <button
+                    type="button"
+                    disabled={isExportingCaptioned}
+                    onClick={() => updateAppearance(getAutoNextTrendingPreset(captionStyle))}
+                    className="flex items-center gap-1 rounded-md border border-[#c8ff2e]/40 bg-[#c8ff2e]/10 px-2 py-0.5 text-[10px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Auto Combo
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+                  {SUBTITLE_PRESETS.map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      disabled={isExportingCaptioned}
+                      onClick={() => updateAppearance({ style: st.key })}
+                      className={`flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                        captionStyle === st.key
+                          ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
+                          : 'border-white/10 bg-black/35 text-white/75 hover:text-white'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
+                        style={{ background: `linear-gradient(135deg, ${st.swatchStart}, ${st.swatchEnd})` }}
+                      />
+                      <span className="truncate">{st.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-0.5 text-[10px] font-semibold text-white/50">Font:</span>
+                  {SUBTITLE_FONTS.map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      disabled={isExportingCaptioned}
+                      onClick={() => updateAppearance({ font: f.key })}
+                      style={
+                        f.key !== 'auto'
+                          ? { fontFamily: f.cssFamily, fontStyle: f.italic ? 'italic' : 'normal' }
+                          : undefined
+                      }
+                      className={`h-7 rounded-md border px-2 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                        captionFont === f.key
+                          ? 'border-white bg-white text-black'
+                          : 'border-white/10 bg-black/35 text-white/75 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-0.5 text-[10px] font-semibold text-white/50">Color:</span>
+                  {SUBTITLE_COLOR_SWATCHES.map((sw) => {
+                    const active = captionColor.toLowerCase() === sw.value.toLowerCase();
+                    return (
+                      <button
+                        key={sw.value}
+                        type="button"
+                        disabled={isExportingCaptioned}
+                        title={sw.label}
+                        onClick={() => updateAppearance({ accentColor: sw.value })}
+                        className={`flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-semibold transition-all disabled:opacity-50 ${
+                          active
+                            ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-white ring-1 ring-[#c8ff2e]/60'
+                            : 'border-white/15 bg-black/40 text-white/70 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 rounded-full border border-white/30"
+                          style={{ background: sw.dot }}
+                        />
+                        {sw.value === 'auto' && <span>Auto</span>}
+                      </button>
+                    );
+                  })}
+                  <label
+                    title="Pick custom caption color"
+                    className="flex h-7 cursor-pointer items-center gap-1 rounded-full border border-white/15 bg-black/40 px-2 text-[10px] font-semibold text-white/75 hover:border-white/35"
+                  >
+                    <Palette className="h-3 w-3 text-[#c8ff2e]" />
+                    <span>Custom</span>
+                    <input
+                      type="color"
+                      disabled={isExportingCaptioned}
+                      value={captionColor !== 'auto' ? captionColor : '#FFE600'}
+                      onChange={(e) => updateAppearance({ accentColor: e.target.value.toUpperCase() })}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {captionError && (
+              <p className="mt-2 text-[11px] leading-relaxed text-[#ff8aa0]">{captionError}</p>
+            )}
+            {cues.length > 0 && !captionError && (
+              <p className="mt-2 text-[11px] text-white/60">
+                {cues.length} synced lines ready — preview with CC above or export burned-in MP4 below.
+              </p>
+            )}
+          </div>
+
+          {/* Platform Readiness Strip: WhatsApp · Instagram · YouTube */}
+          <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
+            <div className="rounded-xl border border-white/10 bg-black/35 px-2 py-1.5">
+              <div className="text-white/50">WhatsApp</div>
+              <div
+                className={`mt-0.5 font-bold ${
+                  overWhatsAppDocLimit ? 'text-amber-300' : 'text-[#c8ff2e]'
+                }`}
+              >
+                {overWhatsAppDocLimit
+                  ? '>2 GB Limit'
+                  : needsWhatsAppDoc
+                    ? 'Use 📎 Document'
+                    : 'Ready'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/35 px-2 py-1.5">
+              <div className="text-white/50">Instagram</div>
+              <div
+                className={`mt-0.5 font-bold ${
+                  overIgReelsLimit ? 'text-amber-300' : clip.isMp4 ? 'text-[#c8ff2e]' : 'text-amber-300'
+                }`}
+              >
+                {overIgReelsLimit ? '15m+ (IG Post)' : clip.isMp4 ? 'Reels Ready' : 'WebM'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/35 px-2 py-1.5">
+              <div className="text-white/50">YouTube</div>
+              <div className="mt-0.5 font-bold text-[#c8ff2e]">
+                {clip.aspect === '9:16' && displayDuration <= 180 ? 'Shorts Ready' : 'Full Upload OK'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[11px] leading-relaxed text-white/70">
+            <CheckCircle2 className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${clip.isMp4 ? 'text-[#c8ff2e]' : 'text-amber-400'}`} />
+            <div>
+              {clip.isMp4 ? (
+                <>
+                  Raw stays 100% uncompressed ({bitrateMbps || 'master bitrate'}).{' '}
+                  {needsWhatsAppDoc && !overWhatsAppDocLimit
+                    ? 'WhatsApp full video ke liye Save → 📎 Document bhejein (no 7s cut).'
+                    : isUhd4k
+                      ? '4K is best for YouTube; IG Reels auto-scales 4K to 1080p.'
+                      : 'Use both Raw & Captioned exports freely across Instagram, WhatsApp & YouTube.'}
+                </>
+              ) : (
+                'Browser recorded WebM. Use Chrome on Android or Safari on iOS for native H.264 MP4.'
+              )}
+            </div>
+          </div>
+
+          {allowDelete && (
+            <button
+              type="button"
+              onClick={handleDeleteClick}
+              className={`flex h-11 w-full items-center justify-center gap-2 rounded-xl border px-4 text-xs font-bold transition-colors ${
+                confirmDelete
+                  ? 'border-[#ff2d55] bg-[#ff2d55] text-white'
+                  : 'border-[#ff2d55]/45 text-[#ff8aa0] hover:bg-[#ff2d55]/10'
+              }`}
+            >
+              <Trash2 className="h-4 w-4" />
+              {confirmDelete ? 'Tap again to Delete Clip' : 'Delete Clip'}
+            </button>
+          )}
+        </div>
+
+        {/* Pinned Dual Export Footer: Raw Video + Video with Captions */}
+        <div className="shrink-0 border-t border-white/10 bg-[#101014] px-4 py-2.5 pb-safe sm:px-5 md:px-6 md:py-3 space-y-2">
+          {shareMenuTarget && mobile && (
+            <div className="space-y-1.5 rounded-xl border border-[#c8ff2e]/35 bg-[#c8ff2e]/10 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-white">
+                  Share {activeShareIsCaptioned ? 'Captioned Video' : 'Raw Video'} (best quality):
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShareMenuTarget(null)}
+                  className="text-[11px] font-semibold text-white/65 hover:text-white"
+                >
+                  Close
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareMenuTarget(null);
+                  triggerClipDownload(
+                    activeShareTargetClip,
+                    activeShareIsCaptioned,
+                    `Saved! WhatsApp me 📎 → Document → ${activeShareTargetClip.name} select karein (no 7s cut)`,
+                  );
+                }}
+                className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-xs font-bold ${
+                  needsWhatsAppDoc
+                    ? 'bg-[#c8ff2e] text-black'
+                    : 'border border-white/20 bg-white/10 text-white hover:bg-white/15'
+                }`}
+              >
+                <span>WhatsApp Full Video (Save → 📎 Document)</span>
+                <span className={`shrink-0 font-mono-num text-[10px] ${needsWhatsAppDoc ? 'text-black' : 'text-[#c8ff2e]'}`}>
+                  No 7s Cut
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  exportAbortRef.current?.abort();
-                  onClose();
+                  setShareMenuTarget(null);
+                  triggerClipDownload(
+                    activeShareTargetClip,
+                    activeShareIsCaptioned,
+                    overIgReelsLimit
+                      ? 'Saved MP4! Open Instagram / YouTube app → + → pick from Gallery'
+                      : 'Saved MP4! Open Instagram → + → pick from Gallery (Upload at highest quality)',
+                  );
                 }}
-                className="rounded-xl border border-white/20 bg-black/40 px-3 py-2 text-xs font-semibold text-white/80 hover:text-white"
+                className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-xs font-bold ${
+                  !needsWhatsAppDoc
+                    ? 'bg-[#c8ff2e] text-black'
+                    : 'border border-white/20 bg-white/10 text-white hover:bg-white/15'
+                }`}
               >
-                Discard &amp; Close
-              </button>
-            </div>
-          </div>
-        )}
-
-        {videoUrl && (
-          <div className="relative overflow-hidden rounded-2xl bg-black">
-            <video
-              ref={previewVideoRef}
-              src={videoUrl}
-              poster={clip.thumb || undefined}
-              controls
-              playsInline
-              preload="metadata"
-              onLoadedMetadata={(e) => {
-                const d = e.currentTarget.duration;
-                if (Number.isFinite(d) && d > 0.2) {
-                  setVerifiedDuration(d);
-                }
-              }}
-              onTimeUpdate={(e) => syncCueAtTime(e.currentTarget.currentTime)}
-              onSeeked={(e) => syncCueAtTime(e.currentTarget.currentTime)}
-              className="max-h-[34vh] w-full bg-black object-contain"
-            />
-            {showPreviewCaptions && activeCueText && (
-              <div className="pointer-events-none absolute right-4 bottom-12 left-4 flex justify-center">
-                <span
-                  className={`max-w-[92%] rounded-lg px-3 py-1 text-center text-xs font-extrabold leading-snug shadow-lg ${
-                    captionStyle === 'lime-pop'
-                      ? 'bg-[#c8ff2e] text-black'
-                      : captionStyle === 'clean-shadow'
-                        ? 'bg-transparent text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.98)]'
-                        : 'border border-white/15 bg-black/80 text-white'
-                  }`}
-                >
-                  {activeCueText}
+                <span className="flex items-center gap-2">
+                  <FileVideo className="h-4 w-4 shrink-0" />
+                  <span>Instagram / YouTube (Save → App Gallery)</span>
                 </span>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-xl bg-white/[0.05] px-2 py-2">
-            <span className="block text-[11px] text-white/50">
-              {verifiedDuration !== null ? 'Verified Length' : 'Duration'}
-            </span>
-            <span
-              className={`font-mono-num text-xs font-bold ${
-                durationMismatch ? 'text-amber-400' : 'text-white'
-              }`}
-            >
-              {formatDuration(displayDuration)}
-            </span>
-          </div>
-          <div className="rounded-xl bg-white/[0.05] px-2 py-2">
-            <span className="block text-[11px] text-white/50">Bitrate</span>
-            <span className="font-mono-num text-xs font-bold text-white">{bitrateMbps || `${clip.fps} FPS`}</span>
-          </div>
-          <div className="rounded-xl bg-white/[0.05] px-2 py-2">
-            <span className="block text-[11px] text-white/50">Format</span>
-            <span className={`block truncate text-xs font-bold ${clip.isMp4 ? 'text-[#c8ff2e]' : 'text-amber-400'}`}>
-              {clip.isMp4 ? 'IG H.264 MP4' : 'WebM'}
-            </span>
-          </div>
-        </div>
-
-        {durationMismatch && (
-          <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-            <p>
-              Video container plays <span className="font-semibold text-white">{formatDuration(displayDuration)}</span>{' '}
-              (timer was {formatDuration(clip.duration)}). Check preview before uploading.
-            </p>
-          </div>
-        )}
-
-        {/* Subtitles, Style & AI .SRT Generator */}
-        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <Captions className="h-4 w-4 text-[#c8ff2e]" />
-              <span className="text-xs font-semibold text-white">Captions &amp; .SRT</span>
-            </div>
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { k: 'en-IN', label: 'Hinglish' },
-                  { k: 'hi-IN', label: 'Hindi' },
-                  { k: 'en-US', label: 'Eng' },
-                ] as Array<{ k: SubtitleLanguage; label: string }>
-              ).map((lang) => (
+                <span className="shrink-0 font-mono-num text-[10px] uppercase">Best Quality</span>
+              </button>
+              {!unsafeForBrowserShare && (
                 <button
-                  key={lang.k}
                   type="button"
-                  disabled={isGeneratingCaptions || isExportingCaptioned}
-                  onClick={() => setCaptionLang(lang.k)}
-                  className={`h-7 rounded-md px-2 text-[11px] font-semibold transition-colors ${
-                    captionLang === lang.k
-                      ? 'bg-white text-black'
-                      : 'bg-white/10 text-white/70 hover:text-white'
-                  }`}
+                  onClick={() => void handleDirectNativeShare(activeShareTargetClip, activeShareIsCaptioned)}
+                  className="flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-white/15 bg-black/40 px-3 text-left text-xs font-semibold text-white hover:bg-black/60"
                 >
-                  {lang.label}
+                  <span>Direct Share Sheet</span>
+                  <Share2 className="h-3.5 w-3.5 shrink-0 text-white/70" />
                 </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={isGeneratingCaptions || isExportingCaptioned}
-              onClick={handleGenerateAiCaptions}
-              className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black transition-colors hover:bg-[#d5ff5c] disabled:opacity-60 whitespace-nowrap"
-            >
-              {isGeneratingCaptions ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>{captionStatus || 'Generating...'}</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>{cues.length > 0 ? 'Regenerate AI Captions' : 'Generate AI Captions'}</span>
-                </>
               )}
-            </button>
-
-            {cues.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleDownloadSrt}
-                  className="flex h-10 items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15 whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5 text-[#c8ff2e]" />
-                  <span>.SRT</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyCaptions}
-                  aria-label="Copy captions text"
-                  title="Copy captions text"
-                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-black/40 text-white/80 hover:bg-white/10"
-                >
-                  <Copy className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPreviewCaptions((v) => !v)}
-                  className={`flex h-10 items-center rounded-xl border px-3 text-xs font-bold transition-colors ${
-                    showPreviewCaptions
-                      ? 'border-[#c8ff2e]/60 bg-[#c8ff2e]/15 text-[#c8ff2e]'
-                      : 'border-white/15 bg-black/40 text-white/60'
-                  }`}
-                >
-                  CC
-                </button>
-              </>
-            )}
-          </div>
-
-          {cues.length > 0 && (
-            <div className="mt-2.5 grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { k: 'bold-pill', label: 'Bold Pill' },
-                  { k: 'lime-pop', label: 'Lime Pop' },
-                  { k: 'clean-shadow', label: 'Clean Shadow' },
-                ] as Array<{ k: SubtitleStyle; label: string }>
-              ).map((st) => (
-                <button
-                  key={st.k}
-                  type="button"
-                  disabled={isExportingCaptioned}
-                  onClick={() => {
-                    setShareMenuTarget(null);
-                    setCaptionStyle(st.k);
-                  }}
-                  className={`h-8 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                    captionStyle === st.k
-                      ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
-                      : 'border-white/10 bg-black/35 text-white/70 hover:text-white'
-                  }`}
-                >
-                  {st.label}
-                </button>
-              ))}
             </div>
           )}
 
-          {captionError && (
-            <p className="mt-2 text-[11px] leading-relaxed text-[#ff8aa0]">{captionError}</p>
-          )}
-          {cues.length > 0 && !captionError && (
-            <p className="mt-2 text-[11px] text-white/60">
-              {cues.length} synced lines ready — preview with CC above or export burned-in MP4 below.
-            </p>
-          )}
-        </div>
-
-        {/* Dual Export Section: Raw Video + Video with Captions */}
-        <div className="mt-3 space-y-2.5">
           {/* Option 1: Raw Video (Original 0% compression) */}
-          <div className="rounded-xl border border-white/10 bg-black/35 p-3">
-            <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+          <div className="rounded-xl border border-white/10 bg-black/45 p-2.5">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
               <span className="font-bold text-white">1. Raw Video (No Captions)</span>
-              <span className="font-mono-num text-[11px] text-white/55">
+              <span className="font-mono-num text-white/55">
                 {formatBytes(clip.size)} · Original
               </span>
             </div>
@@ -685,7 +1049,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                 type="button"
                 disabled={isExportingCaptioned}
                 onClick={() => handleDownloadRaw()}
-                className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-white px-3 text-xs font-bold text-black hover:bg-white/90 disabled:opacity-50 whitespace-nowrap"
+                className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-black hover:bg-white/90 disabled:opacity-50 whitespace-nowrap"
               >
                 <Download className="h-4 w-4 shrink-0" />
                 <span>Download Raw {clip.isMp4 ? 'MP4' : 'Video'}</span>
@@ -694,7 +1058,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                 type="button"
                 disabled={isExportingCaptioned}
                 onClick={handleShareRawClick}
-                className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-50 whitespace-nowrap"
+                className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-50 whitespace-nowrap"
               >
                 <Share2 className="h-4 w-4 shrink-0" />
                 <span>Share Raw</span>
@@ -704,18 +1068,18 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
 
           {/* Option 2: Video with Captions (Burned-in) */}
           {cues.length > 0 && (
-            <div className="rounded-xl border border-[#c8ff2e]/40 bg-[#c8ff2e]/[0.07] p-3">
-              <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+            <div className="rounded-xl border border-[#c8ff2e]/40 bg-[#c8ff2e]/[0.08] p-2.5">
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
                 <span className="font-bold text-[#c8ff2e]">2. Video with Captions</span>
-                <span className="font-mono-num text-[11px] text-white/70">
+                <span className="font-mono-num text-white/75">
                   {hasCachedCaptioned && captionedClip
                     ? `Ready · ${formatBytes(captionedClip.size)}`
-                    : `${cues.length} lines · ${STYLE_LABELS[captionStyle]}`}
+                    : `${cues.length} lines · ${activeStyleLabel}`}
                 </span>
               </div>
 
               {isExportingCaptioned && exportProgress ? (
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] text-white/85">
                     <span className="flex items-center gap-1.5 font-semibold">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#c8ff2e]" />
@@ -745,7 +1109,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                     type="button"
                     disabled={isGeneratingCaptions}
                     onClick={() => void handleDownloadCaptioned()}
-                    className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black hover:bg-[#d5ff5c] disabled:opacity-50 whitespace-nowrap"
+                    className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black hover:bg-[#d5ff5c] disabled:opacity-50 whitespace-nowrap"
                   >
                     <Download className="h-4 w-4 shrink-0" />
                     <span>Download + Captions</span>
@@ -754,7 +1118,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                     type="button"
                     disabled={isGeneratingCaptions}
                     onClick={() => void handleShareCaptionedClick()}
-                    className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#c8ff2e]/55 bg-[#c8ff2e]/15 px-3.5 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/25 disabled:opacity-50 whitespace-nowrap"
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#c8ff2e]/55 bg-[#c8ff2e]/15 px-3 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/25 disabled:opacity-50 whitespace-nowrap"
                   >
                     <Share2 className="h-4 w-4 shrink-0" />
                     <span>Share + Captions</span>
@@ -764,147 +1128,6 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
             </div>
           )}
         </div>
-
-        {shareMenuTarget && mobile && (
-          <div className="mt-3 space-y-2 rounded-2xl border border-[#c8ff2e]/35 bg-[#c8ff2e]/10 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-white">
-                Share {activeShareIsCaptioned ? 'Captioned Video' : 'Raw Video'} (best quality):
-              </p>
-              <button
-                type="button"
-                onClick={() => setShareMenuTarget(null)}
-                className="text-[11px] font-semibold text-white/65 hover:text-white"
-              >
-                Close
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setShareMenuTarget(null);
-                triggerClipDownload(
-                  activeShareTargetClip,
-                  activeShareIsCaptioned,
-                  `Saved! WhatsApp me 📎 → Document → ${activeShareTargetClip.name} select karein (no 7s cut)`,
-                );
-              }}
-              className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl px-3.5 text-left text-xs font-bold ${
-                needsWhatsAppDoc
-                  ? 'bg-[#c8ff2e] text-black'
-                  : 'border border-white/20 bg-white/10 text-white hover:bg-white/15'
-              }`}
-            >
-              <span>WhatsApp Full Video (Save → 📎 Document)</span>
-              <span className={`shrink-0 font-mono-num text-[10px] ${needsWhatsAppDoc ? 'text-black' : 'text-[#c8ff2e]'}`}>
-                No 7s Cut
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShareMenuTarget(null);
-                triggerClipDownload(
-                  activeShareTargetClip,
-                  activeShareIsCaptioned,
-                  overIgReelsLimit
-                    ? 'Saved MP4! Open Instagram / YouTube app → + → pick from Gallery'
-                    : 'Saved MP4! Open Instagram → + → pick from Gallery (Upload at highest quality)',
-                );
-              }}
-              className={`flex h-11 w-full items-center justify-between gap-2 rounded-xl px-3.5 text-left text-xs font-bold ${
-                !needsWhatsAppDoc
-                  ? 'bg-[#c8ff2e] text-black'
-                  : 'border border-white/20 bg-white/10 text-white hover:bg-white/15'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <FileVideo className="h-4 w-4 shrink-0" />
-                <span>Instagram / YouTube (Save → App Gallery)</span>
-              </span>
-              <span className="shrink-0 font-mono-num text-[10px] uppercase">Best Quality</span>
-            </button>
-            {!unsafeForBrowserShare && (
-              <button
-                type="button"
-                onClick={() => void handleDirectNativeShare(activeShareTargetClip, activeShareIsCaptioned)}
-                className="flex h-11 w-full items-center justify-between gap-2 rounded-xl border border-white/15 bg-black/40 px-3.5 text-left text-xs font-semibold text-white hover:bg-black/60"
-              >
-                <span>Direct Share Sheet</span>
-                <Share2 className="h-3.5 w-3.5 shrink-0 text-white/70" />
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Platform Readiness Strip: WhatsApp · Instagram · YouTube */}
-        <div className="mt-3 grid grid-cols-3 gap-1.5 text-center text-[10px]">
-          <div className="rounded-xl border border-white/10 bg-black/35 px-2 py-1.5">
-            <div className="text-white/50">WhatsApp</div>
-            <div
-              className={`mt-0.5 font-bold ${
-                overWhatsAppDocLimit ? 'text-amber-300' : 'text-[#c8ff2e]'
-              }`}
-            >
-              {overWhatsAppDocLimit
-                ? '>2 GB Limit'
-                : needsWhatsAppDoc
-                  ? 'Use 📎 Document'
-                  : 'Ready'}
-            </div>
-          </div>
-          <div className="rounded-xl border border-white/10 bg-black/35 px-2 py-1.5">
-            <div className="text-white/50">Instagram</div>
-            <div
-              className={`mt-0.5 font-bold ${
-                overIgReelsLimit ? 'text-amber-300' : clip.isMp4 ? 'text-[#c8ff2e]' : 'text-amber-300'
-              }`}
-            >
-              {overIgReelsLimit ? '15m+ (IG Post)' : clip.isMp4 ? 'Reels Ready' : 'WebM'}
-            </div>
-          </div>
-          <div className="rounded-xl border border-white/10 bg-black/35 px-2 py-1.5">
-            <div className="text-white/50">YouTube</div>
-            <div className="mt-0.5 font-bold text-[#c8ff2e]">
-              {clip.aspect === '9:16' && displayDuration <= 180 ? 'Shorts Ready' : 'Full Upload OK'}
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[11px] leading-relaxed text-white/70">
-          <CheckCircle2 className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${clip.isMp4 ? 'text-[#c8ff2e]' : 'text-amber-400'}`} />
-          <div>
-            {clip.isMp4 ? (
-              <>
-                Raw stays 100% uncompressed ({bitrateMbps || 'master bitrate'}).{' '}
-                {needsWhatsAppDoc && !overWhatsAppDocLimit
-                  ? 'WhatsApp full video ke liye Save → 📎 Document bhejein (no 7s cut).'
-                  : isUhd4k
-                    ? '4K is best for YouTube; IG Reels auto-scales 4K to 1080p.'
-                    : 'Use both Raw & Captioned exports freely across Instagram, WhatsApp & YouTube.'}
-              </>
-            ) : (
-              'Browser recorded WebM. Use Chrome on Android or Safari on iOS for native H.264 MP4.'
-            )}
-          </div>
-        </div>
-
-        {allowDelete && (
-          <div className="mt-3">
-            <button
-              type="button"
-              onClick={handleDeleteClick}
-              className={`flex h-11 w-full items-center justify-center gap-2 rounded-xl border px-4 text-xs font-bold transition-colors ${
-                confirmDelete
-                  ? 'border-[#ff2d55] bg-[#ff2d55] text-white'
-                  : 'border-[#ff2d55]/45 text-[#ff8aa0] hover:bg-[#ff2d55]/10'
-              }`}
-            >
-              <Trash2 className="h-4 w-4" />
-              {confirmDelete ? 'Tap again to Delete Clip' : 'Delete Clip'}
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Captions, Check, Cpu, ShieldCheck, X } from 'lucide-react';
+import { Palette, Captions, Check, Cpu, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type {
   AspectKey,
   ColorGrade,
@@ -8,9 +8,14 @@ import type {
   PerformanceMode,
   SubtitleLanguage,
   SubtitleSettings,
-  SubtitleStyle,
 } from '../types/studio';
 import { COLOR_GRADE_FILTERS } from '../utils/hardwareTier';
+import {
+  getAutoNextTrendingPreset,
+  SUBTITLE_COLOR_SWATCHES,
+  SUBTITLE_FONTS,
+  SUBTITLE_PRESETS,
+} from '../utils/subtitleThemes';
 
 interface FormatSheetProps {
   open: boolean;
@@ -457,27 +462,97 @@ export const FormatSheet: React.FC<FormatSheetProps> = ({
                 ))}
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { k: 'bold-pill', label: 'Bold Pill' },
-                    { k: 'lime-pop', label: 'Lime Pop' },
-                    { k: 'clean-shadow', label: 'Clean Shadow' },
-                  ] as Array<{ k: SubtitleStyle; label: string }>
-                ).map((st) => (
+              <div className="space-y-2 pt-0.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-white/65">Trending Style</span>
                   <button
-                    key={st.k}
                     type="button"
-                    onClick={() => onChangeSubtitles({ style: st.k })}
-                    className={`h-8 rounded-lg text-[11px] font-semibold transition-colors ${
-                      subtitles.style === st.k
-                        ? 'border border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
-                        : 'border border-white/10 bg-black/35 text-white/70'
-                    }`}
+                    onClick={() => onChangeSubtitles(getAutoNextTrendingPreset(subtitles.style))}
+                    className="flex items-center gap-1 rounded-md border border-[#c8ff2e]/40 bg-[#c8ff2e]/10 px-2 py-0.5 text-[10px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20"
                   >
-                    {st.label}
+                    <Sparkles className="h-3 w-3" />
+                    Auto Combo
                   </button>
-                ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                  {SUBTITLE_PRESETS.map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() => onChangeSubtitles({ style: st.key })}
+                      className={`flex h-8 items-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition-colors ${
+                        subtitles.style === st.key
+                          ? 'border border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
+                          : 'border border-white/10 bg-black/35 text-white/75 hover:text-white'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
+                        style={{ background: `linear-gradient(135deg, ${st.swatchStart}, ${st.swatchEnd})` }}
+                      />
+                      <span className="truncate">{st.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-0.5 text-[10px] font-semibold text-white/50">Font:</span>
+                  {SUBTITLE_FONTS.map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => onChangeSubtitles({ font: f.key })}
+                      style={f.key !== 'auto' ? { fontFamily: f.cssFamily, fontStyle: f.italic ? 'italic' : 'normal' } : undefined}
+                      className={`h-7 rounded-md border px-2 text-[11px] font-bold transition-colors ${
+                        subtitles.font === f.key
+                          ? 'border-white bg-white text-black'
+                          : 'border-white/10 bg-black/35 text-white/75 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-0.5 text-[10px] font-semibold text-white/50">Color:</span>
+                  {SUBTITLE_COLOR_SWATCHES.map((sw) => {
+                    const active = subtitles.accentColor.toLowerCase() === sw.value.toLowerCase();
+                    return (
+                      <button
+                        key={sw.value}
+                        type="button"
+                        title={sw.label}
+                        onClick={() => onChangeSubtitles({ accentColor: sw.value })}
+                        className={`flex h-7 items-center gap-1 rounded-full border px-2 text-[10px] font-semibold transition-all ${
+                          active
+                            ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-white ring-1 ring-[#c8ff2e]/60'
+                            : 'border-white/15 bg-black/40 text-white/70 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 rounded-full border border-white/30"
+                          style={{ background: sw.dot }}
+                        />
+                        {sw.value === 'auto' && <span>Auto</span>}
+                      </button>
+                    );
+                  })}
+                  <label
+                    title="Pick custom caption color"
+                    className="flex h-7 cursor-pointer items-center gap-1 rounded-full border border-white/15 bg-black/40 px-2 text-[10px] font-semibold text-white/75 hover:border-white/35"
+                  >
+                    <Palette className="h-3 w-3 text-[#c8ff2e]" />
+                    <span>Custom</span>
+                    <input
+                      type="color"
+                      value={subtitles.accentColor !== 'auto' ? subtitles.accentColor : '#FFE600'}
+                      onChange={(e) => onChangeSubtitles({ accentColor: e.target.value.toUpperCase() })}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
               </div>
 
               <p className="text-[11px] leading-relaxed text-white/55">
