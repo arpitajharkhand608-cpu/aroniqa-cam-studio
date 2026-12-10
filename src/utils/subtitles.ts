@@ -390,6 +390,7 @@ export function drawSubtitleOverlay(
   rawText: string,
   appearanceOrStyle: SubtitleStyle | SubtitleAppearance,
   cueProgress?: number,
+  position: 'bottom' | 'center' | 'top' = 'bottom',
 ) {
   const clean = rawText.trim();
   if (!clean) return;
@@ -427,7 +428,9 @@ export function drawSubtitleOverlay(
 
   // Position safely above Instagram Reels bottom caption HUD (~72% height on 9:16, ~82% on landscape)
   const isPortrait = height > width;
-  const centerY = Math.round(height * (isPortrait ? 0.72 : 0.82));
+  const centerRatio =
+    position === 'top' ? 0.16 : position === 'center' ? 0.5 : isPortrait ? 0.72 : 0.82;
+  const centerY = Math.round(height * centerRatio);
   const boxX = Math.round((width - boxW) / 2);
   const minBoxY = Math.round(height * 0.06);
   const maxBoxY = Math.max(minBoxY, height - boxH - minBoxY);

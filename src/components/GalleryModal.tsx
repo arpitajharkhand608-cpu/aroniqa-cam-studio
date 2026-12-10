@@ -1,5 +1,5 @@
 import React from 'react';
-import { Film, X } from 'lucide-react';
+import { Film, Upload, X } from 'lucide-react';
 import type { RecordedClip } from '../types/studio';
 import { formatBytes, formatDuration } from '../utils/hardwareTier';
 
@@ -8,6 +8,7 @@ interface GalleryModalProps {
   clips: RecordedClip[];
   onClose: () => void;
   onSelectClip: (clip: RecordedClip) => void;
+  onImportMedia?: () => void;
 }
 
 export const GalleryModal: React.FC<GalleryModalProps> = ({
@@ -15,6 +16,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
   clips,
   onClose,
   onSelectClip,
+  onImportMedia,
 }) => {
   if (!open) return null;
 
@@ -22,21 +24,33 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-[#070709] pt-safe pb-safe">
-      <header className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-        <div>
+      <header className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+        <div className="min-w-0">
           <h2 className="font-display text-base font-bold text-white">Local Reels Gallery</h2>
-          <p className="font-mono-num text-xs text-white/55">
+          <p className="truncate font-mono-num text-xs text-white/55">
             {clips.length} clip{clips.length === 1 ? '' : 's'} · {formatBytes(totalBytes)} · stored on device
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close gallery"
-          className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 text-white/80 hover:bg-white/10"
-        >
-          <X className="h-5 w-5" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onImportMedia && (
+            <button
+              type="button"
+              onClick={onImportMedia}
+              className="flex h-10 items-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black hover:bg-[#d5ff5c]"
+            >
+              <Upload className="h-4 w-4 shrink-0" />
+              <span>Upload Video / Photo</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close gallery"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 text-white/80 hover:bg-white/10"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto p-4">
@@ -47,8 +61,18 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
             </div>
             <p className="font-display text-sm font-semibold text-white">No recordings yet</p>
             <p className="mt-1 max-w-xs text-xs text-white/55">
-              Record your first take in the viewfinder and export directly to Instagram Reels.
+              Record a take or upload any video or photo from your phone gallery to add captions, BGM &amp; voiceover.
             </p>
+            {onImportMedia && (
+              <button
+                type="button"
+                onClick={onImportMedia}
+                className="mt-4 flex h-10 items-center gap-2 rounded-full bg-[#c8ff2e] px-4 text-xs font-bold text-black hover:bg-[#d5ff5c]"
+              >
+                <Upload className="h-4 w-4" />
+                <span>Upload from Phone Gallery</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="mx-auto grid max-w-6xl grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">

@@ -1,4 +1,11 @@
-import type { RecordedClip, SubtitleAppearance, SubtitleCue, SubtitleStyle } from '../types/studio';
+import type {
+  AudioMixTrack,
+  ImportedPhoto,
+  RecordedClip,
+  SubtitleAppearance,
+  SubtitleCue,
+  SubtitleStyle,
+} from '../types/studio';
 import { getSupportedRecordingMimes } from './hardwareTier';
 import { repairMp4FirstChunkDuration } from './mp4Fix';
 import { drawSubtitleOverlay } from './subtitles';
@@ -9,6 +16,9 @@ export interface CaptionExportOptions {
   cues: SubtitleCue[];
   style?: SubtitleStyle;
   appearance?: SubtitleAppearance;
+  originalAudioVolume?: number; // 0..1, defaults to 1
+  bgmTrack?: AudioMixTrack | null;
+  voiceoverTrack?: AudioMixTrack | null;
   onProgress?: (pct: number, currentSec: number, totalSec: number) => void;
   signal?: AbortSignal;
 }
@@ -49,15 +59,36 @@ function computeTargetDimensions(rawW: number, rawH: number): { width: number; h
   };
 }
 
+async function decodeOptionalAudioTrack(
+  audioCtx: AudioContext | null,
+  track: AudioMixTrack | null | undefined,
+): Promise<AudioBuffer | null> {
+  if (!audioCtx || !track?.blob) return null;
+  const ab = await track.blob.arrayBuffer();
+  return audioCtx.decodeAudioData(ab);
+}
+
 /**
- * Renders an existing raw RecordedClip onto an offscreen canvas with burned-in subtitles,
- * preserving the original audio track and MP4 container duration metadata.
+ * Renders an existing raw/imported RecordedClip onto an offscreen canvas with burned-in subtitles
+ * and/or mixed BGM + extra voiceover audio tracks, preserving MP4 duration metadata.
  */
 export async function exportVideoWithCaptions(options: CaptionExportOptions): Promise<RecordedClip> {
-  const { clip, cues, style, appearance, onProgress, signal } = options;
+  const {
+    clip,
+    cues,
+    style,
+    appearance,
+    originalAudioVolume = 1,
+    bgmTrack = null,
+    voiceoverTrack = null,
+    onProgress,
+    signal,
+  } = options;
   const resolvedAppearance = normalizeSubtitleAppearance(appearance || style);
-  if (!cues.length) {
-    throw new Error('Generate or record captions first before exporting with captions.');
+  const hasAudioExtras = Boolean(bgmTrack || voiceoverTrack);
+
+  if (!cues.length && !hasAudioExtras) {
+    throw new Error('Generate captions or add BGM/Voiceover first before exporting.');
   }
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('Video export is unsupported in this browser.');
@@ -86,6 +117,8 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
   let canvasStream: MediaStream | null = null;
   let audioDest: MediaStreamAudioDestinationNode | null = null;
   let audioSource: MediaElementAudioSourceNode | null = null;
+  let bgmSrcNode: AudioBufferSourceNode | null = null;
+  let voSrcNode: AudioBufferSourceNode | null = null;
   let recorder: MediaRecorder | null = null;
   let rafId = 0;
   let vfcId = 0;
@@ -103,6 +136,18 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       } catch {
         // noop
       }
+    }
+    try {
+      bgmSrcNode?.stop();
+      bgmSrcNode?.disconnect();
+    } catch {
+      // noop
+    }
+    try {
+      voSrcNode?.stop();
+      voSrcNode?.disconnect();
+    } catch {
+      // noop
     }
     try {
       vid.pause();
@@ -151,7 +196,7 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       };
       const onError = () => {
         signal?.removeEventListener('abort', onAbort);
-        reject(new Error('Could not decode recorded video for caption export.'));
+        reject(new Error('Could not decode video for export.'));
       };
 
       if (vid.readyState >= 2) {
@@ -168,6 +213,11 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
         new Promise<void>((r) => setTimeout(r, 500)),
       ]);
     }
+
+    const [bgmBuffer, voBuffer] = await Promise.all([
+      decodeOptionalAudioTrack(audioCtx, bgmTrack),
+      decodeOptionalAudioTrack(audioCtx, voiceoverTrack),
+    ]);
 
     const totalSec =
       Number.isFinite(vid.duration) && vid.duration > 0.2 ? vid.duration : Math.max(0.5, clip.duration);
@@ -191,14 +241,38 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
 
     if (audioCtx) {
       try {
-        audioSource = audioCtx.createMediaElementSource(vid);
         audioDest = audioCtx.createMediaStreamDestination();
-        audioSource.connect(audioDest);
+
+        audioSource = audioCtx.createMediaElementSource(vid);
+        const origGain = audioCtx.createGain();
+        origGain.gain.value = Math.max(0, Math.min(1, originalAudioVolume));
+        audioSource.connect(origGain);
+        origGain.connect(audioDest);
+
+        if (bgmBuffer && bgmTrack) {
+          bgmSrcNode = audioCtx.createBufferSource();
+          bgmSrcNode.buffer = bgmBuffer;
+          bgmSrcNode.loop = true;
+          const bgmGain = audioCtx.createGain();
+          bgmGain.gain.value = Math.max(0, Math.min(1, bgmTrack.volume));
+          bgmSrcNode.connect(bgmGain);
+          bgmGain.connect(audioDest);
+        }
+
+        if (voBuffer && voiceoverTrack) {
+          voSrcNode = audioCtx.createBufferSource();
+          voSrcNode.buffer = voBuffer;
+          voSrcNode.loop = false;
+          const voGain = audioCtx.createGain();
+          voGain.gain.value = Math.max(0, Math.min(1, voiceoverTrack.volume));
+          voSrcNode.connect(voGain);
+          voGain.connect(audioDest);
+        }
+
         for (const at of audioDest.stream.getAudioTracks()) {
           outStream.addTrack(at);
         }
       } catch {
-        // Fallback if WebAudio media element capture is blocked
         const capVid = vid as HTMLVideoElement & {
           captureStream?: () => MediaStream;
           mozCaptureStream?: () => MediaStream;
@@ -247,16 +321,18 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
     const drawFrame = () => {
       if (stopped) return;
       ctx.drawImage(vid, 0, 0, width, height);
-      const activeCue = findActiveCue(cues, vid.currentTime || 0);
-      if (activeCue) {
-        drawSubtitleOverlay(
-          ctx,
-          width,
-          height,
-          activeCue.text,
-          resolvedAppearance,
-          activeCue.progress,
-        );
+      if (cues.length > 0) {
+        const activeCue = findActiveCue(cues, vid.currentTime || 0);
+        if (activeCue) {
+          drawSubtitleOverlay(
+            ctx,
+            width,
+            height,
+            activeCue.text,
+            resolvedAppearance,
+            activeCue.progress,
+          );
+        }
       }
     };
 
@@ -271,7 +347,6 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       onProgress(pct, cur, totalSec);
     };
 
-    // Paint initial frame cleanly before starting playback/recorder
     drawFrame();
 
     const exportDone = new Promise<void>((resolve, reject) => {
@@ -293,13 +368,23 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       };
       activeRecorder.onerror = () => {
         signal?.removeEventListener('abort', handleAbort);
-        reject(new Error('Captioned video encoding failed on this device.'));
+        reject(new Error('Video encoding failed on this device.'));
       };
 
       const finishPlayback = () => {
         if (stopped) return;
         drawFrame();
         onProgress?.(100, totalSec, totalSec);
+        try {
+          bgmSrcNode?.stop();
+        } catch {
+          // noop
+        }
+        try {
+          voSrcNode?.stop();
+        } catch {
+          // noop
+        }
         try {
           if (activeRecorder.state !== 'inactive') {
             activeRecorder.stop();
@@ -337,8 +422,23 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
         rafId = requestAnimationFrame(pumpVideoFrame);
       }
 
+      if (bgmSrcNode) {
+        try {
+          bgmSrcNode.start(0);
+        } catch {
+          // noop
+        }
+      }
+      if (voSrcNode) {
+        try {
+          voSrcNode.start(0);
+        } catch {
+          // noop
+        }
+      }
+
       vid.play().catch((err) => {
-        reject(err instanceof Error ? err : new Error('Could not start video playback for caption export.'));
+        reject(err instanceof Error ? err : new Error('Could not start video playback for export.'));
       });
     });
 
@@ -357,15 +457,22 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
 
     const outBlob = new Blob(chunks, { type: outMime });
     if (!outBlob.size) {
-      throw new Error('Rendered captioned video was empty — please retry.');
+      throw new Error('Rendered video was empty — please retry.');
     }
 
     const ext = isMp4 ? 'mp4' : 'webm';
-    const baseName = clip.name.replace(/\.(mp4|webm)$/i, '');
+    const baseName = clip.name.replace(/\.(mp4|mov|webm|m4v|mkv)$/i, '');
+    const suffix =
+      cues.length > 0 && hasAudioExtras
+        ? '_captions_mix'
+        : cues.length > 0
+          ? '_captions'
+          : '_audio_mix';
+
     return {
       ...clip,
-      id: `${clip.id}-captioned-${resolvedAppearance.style}-${resolvedAppearance.font}-${resolvedAppearance.accentColor}`,
-      name: `${baseName}_captions.${ext}`,
+      id: `${clip.id}${suffix}-${Date.now()}`,
+      name: `${baseName}${suffix}.${ext}`,
       mime: outMime,
       size: outBlob.size,
       duration: totalSec,
@@ -379,5 +486,335 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
     };
   } finally {
     cleanup();
+  }
+}
+
+export interface PhotoExportOptions {
+  photo: ImportedPhoto;
+  captionText: string;
+  appearance: SubtitleAppearance;
+  position: 'bottom' | 'center' | 'top';
+  aspectMode?: 'original' | '9:16';
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number,
+  zoom = 1,
+) {
+  const iw = img.naturalWidth || targetW;
+  const ih = img.naturalHeight || targetH;
+  const baseScale = Math.max(targetW / iw, targetH / ih) * zoom;
+  const drawW = iw * baseScale;
+  const drawH = ih * baseScale;
+  const dx = (targetW - drawW) / 2;
+  const dy = (targetH - drawH) / 2;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+}
+
+/**
+ * Renders an uploaded photo + styled caption directly into a crisp downloadable PNG image.
+ */
+export async function exportPhotoWithCaptionAsPng(options: PhotoExportOptions): Promise<Blob> {
+  const { photo, captionText, appearance, position, aspectMode = 'original' } = options;
+
+  if (document.fonts?.ready) {
+    await Promise.race([
+      document.fonts.ready.catch(() => {}),
+      new Promise<void>((r) => setTimeout(r, 500)),
+    ]);
+  }
+
+  const url = URL.createObjectURL(photo.blob);
+  const img = new Image();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Could not decode photo for export.'));
+      img.src = url;
+    });
+
+    const target =
+      aspectMode === '9:16'
+        ? { width: 1080, height: 1920 }
+        : computeTargetDimensions(img.naturalWidth || photo.width, img.naturalHeight || photo.height);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable.');
+
+    drawCoverImage(ctx, img, target.width, target.height, 1);
+    if (captionText.trim()) {
+      drawSubtitleOverlay(
+        ctx,
+        target.width,
+        target.height,
+        captionText,
+        normalizeSubtitleAppearance(appearance),
+        undefined,
+        position,
+      );
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/png', 0.95),
+    );
+    if (!blob) throw new Error('PNG export failed.');
+    return blob;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export interface PhotoReelExportOptions extends PhotoExportOptions {
+  durationSec: number;
+  bgmTrack?: AudioMixTrack | null;
+  voiceoverTrack?: AudioMixTrack | null;
+  onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Converts a captioned photo into a smooth Ken-Burns Reels MP4/WebM video with optional BGM & Voiceover.
+ */
+export async function exportPhotoAsReelVideo(options: PhotoReelExportOptions): Promise<RecordedClip> {
+  const {
+    photo,
+    captionText,
+    appearance,
+    position,
+    aspectMode = '9:16',
+    durationSec,
+    bgmTrack = null,
+    voiceoverTrack = null,
+    onProgress,
+    signal,
+  } = options;
+
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Video export is unsupported in this browser.');
+  }
+  if (signal?.aborted) {
+    throw new DOMException('Export cancelled', 'AbortError');
+  }
+
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const audioCtx = Ctx ? new Ctx() : null;
+  if (audioCtx && audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+
+  const url = URL.createObjectURL(photo.blob);
+  const img = new Image();
+  let canvasStream: MediaStream | null = null;
+  let audioDest: MediaStreamAudioDestinationNode | null = null;
+  let bgmSrcNode: AudioBufferSourceNode | null = null;
+  let voSrcNode: AudioBufferSourceNode | null = null;
+  let recorder: MediaRecorder | null = null;
+  let rafId = 0;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Could not decode photo for video export.'));
+      img.src = url;
+    });
+
+    if (document.fonts?.ready) {
+      await Promise.race([
+        document.fonts.ready.catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 500)),
+      ]);
+    }
+
+    const [bgmBuffer, voBuffer] = await Promise.all([
+      decodeOptionalAudioTrack(audioCtx, bgmTrack),
+      decodeOptionalAudioTrack(audioCtx, voiceoverTrack),
+    ]);
+
+    const target =
+      aspectMode === '9:16'
+        ? { width: 1080, height: 1920 }
+        : computeTargetDimensions(img.naturalWidth || photo.width, img.naturalHeight || photo.height);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Could not initialize video canvas.');
+
+    const fps = 30;
+    canvasStream = canvas.captureStream(fps);
+    const outStream = new MediaStream([...canvasStream.getVideoTracks()]);
+
+    if (audioCtx && (bgmBuffer || voBuffer)) {
+      audioDest = audioCtx.createMediaStreamDestination();
+      if (bgmBuffer && bgmTrack) {
+        bgmSrcNode = audioCtx.createBufferSource();
+        bgmSrcNode.buffer = bgmBuffer;
+        bgmSrcNode.loop = true;
+        const g = audioCtx.createGain();
+        g.gain.value = Math.max(0, Math.min(1, bgmTrack.volume));
+        bgmSrcNode.connect(g);
+        g.connect(audioDest);
+      }
+      if (voBuffer && voiceoverTrack) {
+        voSrcNode = audioCtx.createBufferSource();
+        voSrcNode.buffer = voBuffer;
+        voSrcNode.loop = false;
+        const g = audioCtx.createGain();
+        g.gain.value = Math.max(0, Math.min(1, voiceoverTrack.volume));
+        voSrcNode.connect(g);
+        g.connect(audioDest);
+      }
+      for (const t of audioDest.stream.getAudioTracks()) {
+        outStream.addTrack(t);
+      }
+    }
+
+    const mimes = getSupportedRecordingMimes();
+    const chunks: Blob[] = [];
+    for (const mimeType of [...mimes, '']) {
+      try {
+        recorder = mimeType
+          ? new MediaRecorder(outStream, {
+              mimeType,
+              videoBitsPerSecond: 10_000_000,
+              audioBitsPerSecond: 128_000,
+            })
+          : new MediaRecorder(outStream, { videoBitsPerSecond: 10_000_000, audioBitsPerSecond: 128_000 });
+        break;
+      } catch {
+        recorder = null;
+      }
+    }
+    if (!recorder) recorder = new MediaRecorder(outStream);
+
+    const activeRecorder = recorder;
+    activeRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    const resolvedAppearance = normalizeSubtitleAppearance(appearance);
+    const totalMs = Math.max(1500, durationSec * 1000);
+    const startPerf = performance.now();
+
+    const drawAtProgress = (p: number) => {
+      const zoom = 1 + 0.06 * p;
+      drawCoverImage(ctx, img, target.width, target.height, zoom);
+      if (captionText.trim()) {
+        drawSubtitleOverlay(
+          ctx,
+          target.width,
+          target.height,
+          captionText,
+          resolvedAppearance,
+          p,
+          position,
+        );
+      }
+    };
+
+    drawAtProgress(0);
+
+    await new Promise<void>((resolve, reject) => {
+      const handleAbort = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        try {
+          if (activeRecorder.state !== 'inactive') activeRecorder.stop();
+        } catch {
+          // noop
+        }
+        reject(new DOMException('Export cancelled', 'AbortError'));
+      };
+      signal?.addEventListener('abort', handleAbort, { once: true });
+
+      activeRecorder.onstop = () => {
+        signal?.removeEventListener('abort', handleAbort);
+        resolve();
+      };
+      activeRecorder.onerror = () => {
+        signal?.removeEventListener('abort', handleAbort);
+        reject(new Error('Photo reel encoding failed.'));
+      };
+
+      activeRecorder.start(2000);
+      try {
+        bgmSrcNode?.start(0);
+        voSrcNode?.start(0);
+      } catch {
+        // noop
+      }
+
+      const tick = () => {
+        const elapsed = performance.now() - startPerf;
+        const p = Math.min(1, elapsed / totalMs);
+        drawAtProgress(p);
+        onProgress?.(Math.min(99, Math.max(1, Math.round(p * 100))));
+        if (elapsed >= totalMs) {
+          onProgress?.(100);
+          try {
+            bgmSrcNode?.stop();
+            voSrcNode?.stop();
+          } catch {
+            // noop
+          }
+          try {
+            if (activeRecorder.state !== 'inactive') activeRecorder.stop();
+          } catch {
+            resolve();
+          }
+          return;
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    });
+
+    const outMime = activeRecorder.mimeType || chunks[0]?.type || 'video/mp4';
+    const isMp4 = outMime.includes('mp4');
+    if (chunks.length > 0 && isMp4) {
+      chunks[0] = await repairMp4FirstChunkDuration(chunks[0], durationSec, outMime);
+    }
+    const outBlob = new Blob(chunks, { type: outMime });
+    if (!outBlob.size) throw new Error('Rendered reel video was empty.');
+
+    const ext = isMp4 ? 'mp4' : 'webm';
+    const baseName = photo.name.replace(/\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i, '');
+
+    return {
+      id: `photo-reel-${Date.now()}`,
+      name: `${baseName}_reel.${ext}`,
+      mime: outMime,
+      size: outBlob.size,
+      date: Date.now(),
+      duration: durationSec,
+      width: target.width,
+      height: target.height,
+      fps,
+      aspect: aspectMode === '9:16' ? '9:16' : photo.aspect,
+      presetLabel: 'Photo Reel',
+      isMp4,
+      thumb: '',
+      blob: outBlob,
+    };
+  } finally {
+    if (rafId) cancelAnimationFrame(rafId);
+    try {
+      bgmSrcNode?.stop();
+      voSrcNode?.stop();
+    } catch {
+      // noop
+    }
+    canvasStream?.getTracks().forEach((t) => t.stop());
+    audioDest?.stream.getTracks().forEach((t) => t.stop());
+    audioCtx?.close().catch(() => {});
+    URL.revokeObjectURL(url);
   }
 }

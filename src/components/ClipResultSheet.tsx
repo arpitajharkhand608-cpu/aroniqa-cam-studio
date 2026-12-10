@@ -17,13 +17,16 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AudioMixTrack,
   RecordedClip,
   SubtitleAppearance,
   SubtitleCue,
   SubtitleFont,
   SubtitleLanguage,
   SubtitleStyle,
+  VoiceoverTrack,
 } from '../types/studio';
+import { AudioTrackMixerCard } from './AudioTrackMixerCard';
 import { exportVideoWithCaptions } from '../utils/captionExport';
 import { formatBytes, formatDuration } from '../utils/hardwareTier';
 import {
@@ -49,6 +52,7 @@ interface ClipResultSheetProps {
   defaultStyle?: SubtitleStyle;
   defaultFont?: SubtitleFont;
   defaultAccentColor?: string;
+  studioAiVoiceover?: VoiceoverTrack | null;
   onSubtitlesUpdated?: (clipId: string, cues: SubtitleCue[]) => void;
   onAppearanceChange?: (appearance: SubtitleAppearance) => void;
   onLanguageChange?: (language: SubtitleLanguage) => void;
@@ -70,6 +74,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   defaultStyle = 'viral-gold',
   defaultFont = 'auto',
   defaultAccentColor = 'auto',
+  studioAiVoiceover = null,
   onSubtitlesUpdated,
   onAppearanceChange,
   onLanguageChange,
@@ -106,7 +111,15 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   const [videoFrameBox, setVideoFrameBox] = useState<{ width: number; height: number } | null>(null);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
 
+  const [originalAudioVol, setOriginalAudioVol] = useState(1);
+  const [bgmTrack, setBgmTrack] = useState<AudioMixTrack | null>(null);
+  const [extraVoTrack, setExtraVoTrack] = useState<AudioMixTrack | null>(null);
+  const [bgmUrl, setBgmUrl] = useState('');
+  const [extraVoUrl, setExtraVoUrl] = useState('');
+
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voAudioRef = useRef<HTMLAudioElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
 
   const measureVideoFrameBox = () => {
@@ -174,6 +187,9 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setExportProgress(null);
     setVideoFrameBox(null);
     setIsPreviewPlaying(false);
+    setOriginalAudioVol(1);
+    setBgmTrack(null);
+    setExtraVoTrack(null);
 
     if (!active || !(active.blob instanceof Blob)) {
       setVideoUrl('');
@@ -253,11 +269,54 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     });
   }, [cues, syncOffsetSec]);
 
+  useEffect(() => {
+    if (!bgmTrack?.blob) {
+      setBgmUrl('');
+      return;
+    }
+    const u = URL.createObjectURL(bgmTrack.blob);
+    setBgmUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [bgmTrack?.id, bgmTrack?.blob]);
+
+  useEffect(() => {
+    if (!extraVoTrack?.blob) {
+      setExtraVoUrl('');
+      return;
+    }
+    const u = URL.createObjectURL(extraVoTrack.blob);
+    setExtraVoUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [extraVoTrack?.id, extraVoTrack?.blob]);
+
+  useEffect(() => {
+    const vid = previewVideoRef.current;
+    if (vid) {
+      vid.volume = Math.max(0, Math.min(1, originalAudioVol));
+      vid.muted = originalAudioVol < 0.01;
+    }
+    if (bgmAudioRef.current && bgmTrack) {
+      bgmAudioRef.current.volume = Math.max(0, Math.min(1, bgmTrack.volume));
+    }
+    if (voAudioRef.current && extraVoTrack) {
+      voAudioRef.current.volume = Math.max(0, Math.min(1, extraVoTrack.volume));
+    }
+  }, [bgmTrack, extraVoTrack, originalAudioVol]);
+
   const cuesCacheKey = useMemo(() => {
-    if (!clip || !effectiveCues.length) return '';
+    if (!clip || (!effectiveCues.length && !bgmTrack && !extraVoTrack)) return '';
     const joined = effectiveCues.map((c) => `${c.startSec}-${c.endSec}:${c.text}`).join('|');
-    return `${clip.id}:${captionStyle}:${captionFont}:${captionColor}:${joined}`;
-  }, [captionColor, captionFont, captionStyle, clip, effectiveCues]);
+    return `${clip.id}:${captionStyle}:${captionFont}:${captionColor}:${originalAudioVol}:${bgmTrack?.id || ''}:${bgmTrack?.volume || 0}:${extraVoTrack?.id || ''}:${extraVoTrack?.volume || 0}:${joined}`;
+  }, [
+    bgmTrack,
+    captionColor,
+    captionFont,
+    captionStyle,
+    clip,
+    effectiveCues,
+    extraVoTrack,
+    originalAudioVol,
+  ]);
 
   const hasCachedCaptioned = Boolean(captionedClip && captionedCacheKey === cuesCacheKey);
   const activeStyleLabel =
@@ -316,9 +375,11 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     );
   };
 
+  const hasAudioMix = Boolean(bgmTrack || extraVoTrack);
+
   const ensureCaptionedClip = async (): Promise<RecordedClip | null> => {
-    if (!effectiveCues.length) {
-      onToast('Pehle AI Captions (.srt) generate karein');
+    if (!effectiveCues.length && !hasAudioMix) {
+      onToast('Pehle AI Captions generate karein ya BGM/Voiceover add karein');
       return null;
     }
     if (captionedClip && captionedCacheKey === cuesCacheKey) {
@@ -338,6 +399,9 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
         clip,
         cues: effectiveCues,
         appearance: currentAppearance,
+        originalAudioVolume: originalAudioVol,
+        bgmTrack,
+        voiceoverTrack: extraVoTrack,
         signal: controller.signal,
         onProgress: (pct, cur, total) => setExportProgress({ pct, cur, total }),
       });
@@ -569,6 +633,47 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     }
   };
 
+  const handleAddManualCue = () => {
+    const dur = Math.max(2, displayDuration || 5);
+    const sample: SubtitleCue[] = [
+      { id: 1, startSec: 0, endSec: Math.min(dur, 3.5), text: 'Apna caption yahan likhein' },
+    ];
+    setCaptionedClip(null);
+    setCaptionedCacheKey('');
+    setCues(sample);
+    setShowPreviewCaptions(true);
+    setShowCueEditor(true);
+    onSubtitlesUpdated?.(clip.id, sample);
+    if (previewVideoRef.current) {
+      setActiveCue(lookupActiveCue(sample, previewVideoRef.current.currentTime || 0));
+    }
+  };
+
+  const syncExtraAudioPlayback = (playing: boolean, currentSec: number) => {
+    const bgmEl = bgmAudioRef.current;
+    if (bgmEl && bgmUrl && bgmTrack) {
+      bgmEl.volume = Math.max(0, Math.min(1, bgmTrack.volume));
+      const bgmDur = Number.isFinite(bgmEl.duration) && bgmEl.duration > 0 ? bgmEl.duration : 0;
+      if (bgmDur > 0) {
+        bgmEl.currentTime = currentSec % bgmDur;
+      }
+      if (playing) bgmEl.play().catch(() => {});
+      else bgmEl.pause();
+    }
+    const voEl = voAudioRef.current;
+    if (voEl && extraVoUrl && extraVoTrack) {
+      voEl.volume = Math.max(0, Math.min(1, extraVoTrack.volume));
+      const voDur = Number.isFinite(voEl.duration) && voEl.duration > 0 ? voEl.duration : 9999;
+      if (currentSec < voDur) {
+        voEl.currentTime = currentSec;
+        if (playing) voEl.play().catch(() => {});
+        else voEl.pause();
+      } else {
+        voEl.pause();
+      }
+    }
+  };
+
   const handleCueTextEdit = (cueId: number, nextText: string) => {
     setCaptionedClip(null);
     setCaptionedCacheKey('');
@@ -710,6 +815,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
 
           {videoUrl && (
             <div className="relative overflow-hidden rounded-2xl bg-black">
+              {bgmUrl && <audio ref={bgmAudioRef} src={bgmUrl} loop preload="auto" className="hidden" />}
+              {extraVoUrl && <audio ref={voAudioRef} src={extraVoUrl} preload="auto" className="hidden" />}
               <video
                 ref={previewVideoRef}
                 src={videoUrl}
@@ -722,13 +829,27 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                   if (Number.isFinite(d) && d > 0.2) {
                     setVerifiedDuration(d);
                   }
+                  e.currentTarget.volume = Math.max(0, Math.min(1, originalAudioVol));
+                  e.currentTarget.muted = originalAudioVol < 0.01;
                   measureVideoFrameBox();
                 }}
-                onPlay={() => setIsPreviewPlaying(true)}
-                onPause={() => setIsPreviewPlaying(false)}
-                onEnded={() => setIsPreviewPlaying(false)}
+                onPlay={(e) => {
+                  setIsPreviewPlaying(true);
+                  syncExtraAudioPlayback(true, e.currentTarget.currentTime || 0);
+                }}
+                onPause={(e) => {
+                  setIsPreviewPlaying(false);
+                  syncExtraAudioPlayback(false, e.currentTarget.currentTime || 0);
+                }}
+                onEnded={() => {
+                  setIsPreviewPlaying(false);
+                  syncExtraAudioPlayback(false, 0);
+                }}
                 onTimeUpdate={(e) => syncCueAtTime(e.currentTarget.currentTime)}
-                onSeeked={(e) => syncCueAtTime(e.currentTarget.currentTime)}
+                onSeeked={(e) => {
+                  syncCueAtTime(e.currentTarget.currentTime);
+                  syncExtraAudioPlayback(!e.currentTarget.paused, e.currentTarget.currentTime || 0);
+                }}
                 className="max-h-[30vh] sm:max-h-[34vh] w-full bg-black object-contain"
               />
               {showPreviewCaptions &&
@@ -902,6 +1023,18 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                   </>
                 )}
               </button>
+
+              {cues.length === 0 && (
+                <button
+                  type="button"
+                  disabled={isGeneratingCaptions || isExportingCaptioned}
+                  onClick={handleAddManualCue}
+                  className="flex h-10 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15 whitespace-nowrap"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-[#c8ff2e]" />
+                  <span>Write</span>
+                </button>
+              )}
 
               {cues.length > 0 && (
                 <>
@@ -1128,6 +1261,31 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
             )}
           </div>
 
+          <AudioTrackMixerCard
+            showOriginalSlider
+            originalVolume={originalAudioVol}
+            onChangeOriginalVolume={(v) => {
+              setCaptionedClip(null);
+              setCaptionedCacheKey('');
+              setOriginalAudioVol(v);
+            }}
+            bgmTrack={bgmTrack}
+            onChangeBgmTrack={(track) => {
+              setCaptionedClip(null);
+              setCaptionedCacheKey('');
+              setBgmTrack(track);
+            }}
+            voiceoverTrack={extraVoTrack}
+            onChangeVoiceoverTrack={(track) => {
+              setCaptionedClip(null);
+              setCaptionedCacheKey('');
+              setExtraVoTrack(track);
+            }}
+            studioAiVoiceover={studioAiVoiceover}
+            disabled={isExportingCaptioned || isGeneratingCaptions}
+            onToast={onToast}
+          />
+
           {/* Platform Readiness Strip: WhatsApp · Instagram · YouTube */}
           <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
             <div className="rounded-xl border border-white/10 bg-black/35 px-2 py-1.5">
@@ -1300,15 +1458,23 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
             </div>
           </div>
 
-          {/* Option 2: Video with Captions (Burned-in) */}
-          {cues.length > 0 && (
+          {/* Option 2: Video with Captions &/or BGM + Voiceover */}
+          {(cues.length > 0 || hasAudioMix) && (
             <div className="rounded-xl border border-[#c8ff2e]/40 bg-[#c8ff2e]/[0.08] p-2.5">
               <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-bold text-[#c8ff2e]">2. Video with Captions</span>
+                <span className="font-bold text-[#c8ff2e]">
+                  {cues.length > 0 && hasAudioMix
+                    ? '2. Video with Captions & Audio Mix'
+                    : cues.length > 0
+                      ? '2. Video with Captions'
+                      : '2. Video with BGM / Voiceover'}
+                </span>
                 <span className="font-mono-num text-white/75">
                   {hasCachedCaptioned && captionedClip
                     ? `Ready · ${formatBytes(captionedClip.size)}`
-                    : `${cues.length} lines · ${activeStyleLabel}`}
+                    : cues.length > 0
+                      ? `${cues.length} lines · ${activeStyleLabel}`
+                      : `${bgmTrack ? 'BGM' : ''}${bgmTrack && extraVoTrack ? ' + ' : ''}${extraVoTrack ? 'Voiceover' : ''}`}
                 </span>
               </div>
 
@@ -1317,7 +1483,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                   <div className="flex items-center justify-between text-[11px] text-white/85">
                     <span className="flex items-center gap-1.5 font-semibold">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#c8ff2e]" />
-                      Burning captions ({exportProgress.pct}%)
+                      {cues.length > 0 ? 'Rendering captions & audio' : 'Mixing BGM / Voiceover'} ({exportProgress.pct}%)
                     </span>
                     <span className="font-mono-num text-white/65">
                       {formatDuration(exportProgress.cur)} / {formatDuration(exportProgress.total)}
@@ -1346,7 +1512,13 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                     className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black hover:bg-[#d5ff5c] disabled:opacity-50 whitespace-nowrap"
                   >
                     <Download className="h-4 w-4 shrink-0" />
-                    <span>Download + Captions</span>
+                    <span>
+                      {cues.length > 0 && hasAudioMix
+                        ? 'Download + Captions & Audio'
+                        : cues.length > 0
+                          ? 'Download + Captions'
+                          : 'Download + Audio Mix'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1355,7 +1527,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                     className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#c8ff2e]/55 bg-[#c8ff2e]/15 px-3 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/25 disabled:opacity-50 whitespace-nowrap"
                   >
                     <Share2 className="h-4 w-4 shrink-0" />
-                    <span>Share + Captions</span>
+                    <span>Share</span>
                   </button>
                 </div>
               )}

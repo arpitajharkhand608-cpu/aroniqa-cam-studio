@@ -20,6 +20,7 @@ import {
   SunMedium,
   SwitchCamera,
   Unplug,
+  Upload,
   Usb,
   WifiOff,
   Zap,
@@ -63,11 +64,15 @@ const QrScanModal = lazy(() =>
 const TeleprompterOverlay = lazy(() =>
   import('./components/TeleprompterOverlay').then((m) => ({ default: m.TeleprompterOverlay })),
 );
+const PhotoCaptionSheet = lazy(() =>
+  import('./components/PhotoCaptionSheet').then((m) => ({ default: m.PhotoCaptionSheet })),
+);
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import type {
   AspectKey,
   ColorGrade,
+  ImportedPhoto,
   OverlayGuide,
   PerformanceMode,
   RecordedClip,
@@ -80,6 +85,12 @@ import type {
   VoiceoverTrack,
 } from './types/studio';
 import { COLOR_GRADE_FILTERS, detectDeviceProfile, formatDuration } from './utils/hardwareTier';
+import {
+  importExternalImageFile,
+  importExternalVideoFile,
+  isImageFile,
+  isVideoFile,
+} from './utils/mediaImport';
 import { extractPairCode, getInitialPairCodeFromWindow } from './utils/pairLink';
 import { deleteClipById, listClips, saveClip } from './utils/storage';
 import {
@@ -275,6 +286,9 @@ export default function App() {
 
   const [galleryClips, setGalleryClips] = useState<RecordedClip[]>([]);
   const [activeClip, setActiveClip] = useState<{ clip: RecordedClip; fromGallery: boolean } | null>(null);
+  const [importedPhoto, setImportedPhoto] = useState<ImportedPhoto | null>(null);
+  const [isImportingMedia, setIsImportingMedia] = useState(false);
+  const mediaImportInputRef = useRef<HTMLInputElement | null>(null);
   const [voiceoverTrack, setVoiceoverTrack] = useState<VoiceoverTrack | null>(null);
   const [useVoiceoverInTake, setUseVoiceoverInTake] = useState(false);
   const [muteMicDuringVoiceover, setMuteMicDuringVoiceover] = useState(true);
@@ -393,7 +407,7 @@ export default function App() {
     voiceoverTrack,
     useVoiceoverInTake,
     muteMicDuringVoiceover,
-    previewPaused: Boolean(activeClip || showGallery || showScriptModal),
+    previewPaused: Boolean(activeClip || importedPhoto || showGallery || showScriptModal),
     subtitleBurnIn: prefs.subtitles.enabled && prefs.subtitles.burnIn,
     subtitleStyle: prefs.subtitles.style,
     subtitleFont: prefs.subtitles.font,
@@ -636,6 +650,58 @@ export default function App() {
     const items = await listClips();
     setGalleryClips(items);
     setShowGallery(true);
+  };
+
+  const triggerMediaImport = useCallback(() => {
+    if (isEffectiveRecording || isImportingMedia) return;
+    mediaImportInputRef.current?.click();
+  }, [isEffectiveRecording, isImportingMedia]);
+
+  const handleMediaFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsImportingMedia(true);
+    try {
+      if (isVideoFile(file)) {
+        showToast('Loading gallery video...');
+        const clip = await importExternalVideoFile(file);
+        if (clip.size <= 250 * 1024 * 1024) {
+          saveClip(clip).catch(() => {});
+          setGalleryClips((prev) => [clip, ...prev.filter((c) => c.id !== clip.id)]);
+          if (clip.thumb) {
+            studio.setLastThumb(clip.thumb);
+          }
+        }
+        setShowGallery(false);
+        setImportedPhoto((prev) => {
+          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+          return null;
+        });
+        setActiveClip({ clip, fromGallery: clip.size <= 250 * 1024 * 1024 });
+        showToast('Video ready! Language chunein aur AI Captions generate karein');
+        return;
+      }
+
+      if (isImageFile(file)) {
+        const photo = await importExternalImageFile(file);
+        setShowGallery(false);
+        setActiveClip(null);
+        setImportedPhoto((prev) => {
+          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+          return photo;
+        });
+        showToast('Photo ready! Caption likhein ya AI Caption dabayein');
+        return;
+      }
+
+      showToast('Please select a video (MP4/MOV) or photo (JPG/PNG).');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Could not import selected file.');
+    } finally {
+      setIsImportingMedia(false);
+    }
   };
 
   const handleDeleteClip = async (id: string) => {
@@ -943,6 +1009,30 @@ export default function App() {
 
           {/* Right Quick Actions */}
           <div className="flex items-center gap-1 shrink-0 sm:gap-1.5">
+            <input
+              ref={mediaImportInputRef}
+              type="file"
+              accept="video/*,image/*"
+              onChange={handleMediaFileSelected}
+              className="hidden"
+            />
+
+            <button
+              type="button"
+              disabled={isEffectiveRecording || isImportingMedia}
+              onClick={triggerMediaImport}
+              title="Upload Video or Photo for Captions"
+              aria-label="Upload video or photo for captions"
+              className="flex h-8 items-center gap-1 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 px-2.5 text-[11px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-40 sm:h-10 sm:px-3 sm:text-xs whitespace-nowrap"
+            >
+              {isImportingMedia ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>Upload</span>
+            </button>
+
             {showInstallBtn && (
               <button
                 type="button"
@@ -1124,6 +1214,25 @@ export default function App() {
                           ? 'Allow Camera & Connect Live'
                           : 'Start Camera Studio'}
                     </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isImportingMedia}
+                  onClick={triggerMediaImport}
+                  className="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-full border border-[#c8ff2e]/55 bg-[#c8ff2e]/12 px-4 text-xs font-bold text-[#c8ff2e] transition-colors hover:bg-[#c8ff2e]/20 disabled:opacity-60"
+                >
+                  {isImportingMedia ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Opening Media...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="h-4 w-4 shrink-0" />
+                      <span>Upload Gallery Video / Photo for Captions</span>
+                    </>
                   )}
                 </button>
 
@@ -1716,9 +1825,22 @@ export default function App() {
               >
                 <span className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 text-[#c8ff2e]" />
-                  Script & AI Voiceover
+                  Script &amp; AI Voiceover
                 </span>
                 <span className="text-white/50">{voiceoverTrack ? 'Ready' : 'Open'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isEffectiveRecording || isImportingMedia}
+                onClick={triggerMediaImport}
+                className="flex h-11 items-center justify-between rounded-xl border border-[#c8ff2e]/35 bg-[#c8ff2e]/[0.08] px-3.5 text-xs font-semibold text-[#c8ff2e] hover:bg-[#c8ff2e]/15 disabled:opacity-45"
+              >
+                <span className="flex items-center gap-2">
+                  <Upload className="h-4 w-4 shrink-0" />
+                  <span>Upload Video / Photo</span>
+                </span>
+                <span className="text-[11px] text-white/70">Captions + BGM</span>
               </button>
 
               <button
@@ -2096,6 +2218,7 @@ export default function App() {
             clips={galleryClips}
             onClose={() => setShowGallery(false)}
             onSelectClip={(clip) => setActiveClip({ clip, fromGallery: true })}
+            onImportMedia={triggerMediaImport}
           />
         )}
 
@@ -2107,6 +2230,7 @@ export default function App() {
             defaultStyle={prefs.subtitles.style}
             defaultFont={prefs.subtitles.font}
             defaultAccentColor={prefs.subtitles.accentColor}
+            studioAiVoiceover={voiceoverTrack}
             onSubtitlesUpdated={handleClipSubtitlesUpdated}
             onAppearanceChange={updateSubtitles}
             onLanguageChange={(language) => updateSubtitles({ language })}
@@ -2115,6 +2239,27 @@ export default function App() {
               studio.ensurePreviewActive();
             }}
             onDeleted={handleDeleteClip}
+            onToast={showToast}
+          />
+        )}
+
+        {importedPhoto && (
+          <PhotoCaptionSheet
+            photo={importedPhoto}
+            defaultLanguage={prefs.subtitles.language}
+            defaultStyle={prefs.subtitles.style}
+            defaultFont={prefs.subtitles.font}
+            defaultAccentColor={prefs.subtitles.accentColor}
+            studioAiVoiceover={voiceoverTrack}
+            onAppearanceChange={updateSubtitles}
+            onLanguageChange={(language) => updateSubtitles({ language })}
+            onClose={() => {
+              setImportedPhoto((prev) => {
+                if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+                return null;
+              });
+              studio.ensurePreviewActive();
+            }}
             onToast={showToast}
           />
         )}

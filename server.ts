@@ -254,10 +254,77 @@ async function startServer() {
   const captionsJsonParser = express.json({ limit: '15mb' });
 
   app.use((req, res, next) => {
-    if (req.path === '/api/captions') {
+    if (req.path === '/api/captions' || req.path === '/api/image-caption') {
       captionsJsonParser(req, res, next);
     } else {
       defaultJsonParser(req, res, next);
+    }
+  });
+
+  app.post('/api/image-caption', async (req, res) => {
+    res.setTimeout(60_000);
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured. Add it in Settings > Secrets to generate AI captions.',
+      });
+      return;
+    }
+
+    const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+    const mimeType =
+      typeof req.body?.mimeType === 'string' && req.body.mimeType.startsWith('image/')
+        ? req.body.mimeType
+        : 'image/jpeg';
+    const languageHint =
+      req.body?.languageHint === 'hi-IN' || req.body?.languageHint === 'en-US'
+        ? req.body.languageHint
+        : 'en-IN';
+
+    if (!imageBase64) {
+      res.status(400).json({ error: 'Image payload is required.' });
+      return;
+    }
+
+    const langInstruction =
+      languageHint === 'hi-IN'
+        ? 'Write ONE punchy 4-8 word Instagram Reel / Photo hook caption strictly in natural Hindi using Devanagari script (देवनागरी). No hashtags, no quotes, no emojis unless 1 fits naturally.'
+        : languageHint === 'en-IN'
+          ? 'Write ONE punchy 4-8 word Instagram Reel / Photo hook caption strictly in natural Hinglish using clean Roman script (no Devanagari). No hashtags, no quotes.'
+          : 'Write ONE punchy 4-8 word Instagram Reel / Photo hook caption strictly in crisp, engaging English. No hashtags, no quotes.';
+
+    try {
+      const response = await getV1BetaClient().models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            { inlineData: { mimeType, data: imageBase64 } },
+            {
+              text: [
+                'Look at this creator photo and write a short, viral on-screen caption overlay.',
+                langInstruction,
+                'Output ONLY the caption text itself.',
+              ].join('\n'),
+            },
+          ],
+        },
+      });
+
+      const caption = (response.text || '').trim().replace(/^["']|["']$/g, '');
+      if (!caption) {
+        res.status(500).json({ error: 'Model returned an empty image caption.' });
+        return;
+      }
+      res.json({ caption });
+    } catch (err: unknown) {
+      const message = extractReadableErrorMessage(err, 'AI image caption generation failed.');
+      const isQuota =
+        message.includes('429') ||
+        message.includes('RESOURCE_EXHAUSTED') ||
+        message.toLowerCase().includes('quota') ||
+        message.toLowerCase().includes('rate limit');
+      console.error('Image caption error:', err);
+      res.status(isQuota ? 429 : 500).json({ error: message, quotaExceeded: isQuota });
     }
   });
 

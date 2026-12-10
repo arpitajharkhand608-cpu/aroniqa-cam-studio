@@ -112,3 +112,24 @@ export interface VoiceoverTrack {
   totalChunks?: number;
   isPartial?: boolean;
 }
+
+export interface AudioMixTrack {
+  id: string;
+  name: string;
+  blob: Blob;
+  durationSec?: number;
+  volume: number; // 0 to 1
+}
+
+export interface ImportedPhoto {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+  aspect: AspectKey;
+  blob: Blob;
+  previewUrl: string;
+}
+
