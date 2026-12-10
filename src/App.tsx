@@ -2109,6 +2109,7 @@ export default function App() {
             defaultAccentColor={prefs.subtitles.accentColor}
             onSubtitlesUpdated={handleClipSubtitlesUpdated}
             onAppearanceChange={updateSubtitles}
+            onLanguageChange={(language) => updateSubtitles({ language })}
             onClose={() => {
               setActiveClip(null);
               studio.ensurePreviewActive();

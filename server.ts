@@ -165,10 +165,10 @@ function extractReadableErrorMessage(err: unknown, fallback: string): string {
 function getCaptionPrompt(languageHint: string): string {
   const langRule =
     languageHint === 'hi-IN'
-      ? 'Transcribe accurately in natural spoken Hindi (Devanagari script) or English words as spoken.'
+      ? 'Write ALL captions strictly in natural spoken Hindi using Devanagari script only (देवनागरी, e.g., "आज हम देखेंगे कैसे..."). Never output Roman Hindi or English sentences; naturally translate or transliterate English words into clean Devanagari Hindi.'
       : languageHint === 'en-IN'
-        ? 'Transcribe accurately in natural Hinglish or Indian English using clean Roman script so Reels captions stay punchy and easy to read.'
-        : 'Transcribe accurately in clear English.';
+        ? 'Write ALL captions strictly in natural conversational Hinglish or Indian English using clean Roman script only (never Devanagari script, e.g., "Aaj hum dekhenge kaise...").'
+        : 'Write ALL captions strictly in clear, natural English. If the audio is in Hindi or Hinglish, accurately translate every spoken phrase into concise conversational English while preserving the exact voice timing.';
 
   return [
     'Generate tightly synced, fast-flowing Instagram Reels subtitle captions for this creator video audio.',

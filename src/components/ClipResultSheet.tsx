@@ -51,6 +51,7 @@ interface ClipResultSheetProps {
   defaultAccentColor?: string;
   onSubtitlesUpdated?: (clipId: string, cues: SubtitleCue[]) => void;
   onAppearanceChange?: (appearance: SubtitleAppearance) => void;
+  onLanguageChange?: (language: SubtitleLanguage) => void;
   onClose: () => void;
   onDeleted?: (id: string) => void;
   onToast: (msg: string) => void;
@@ -71,6 +72,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   defaultAccentColor = 'auto',
   onSubtitlesUpdated,
   onAppearanceChange,
+  onLanguageChange,
   onClose,
   onDeleted,
   onToast,
@@ -126,7 +128,27 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     }
   };
 
+  const clipRef = useRef(clip);
+  clipRef.current = clip;
+  const defaultPrefsRef = useRef({
+    language: defaultLanguage,
+    style: defaultStyle,
+    font: defaultFont,
+    accentColor: defaultAccentColor,
+  });
+  defaultPrefsRef.current = {
+    language: defaultLanguage,
+    style: defaultStyle,
+    font: defaultFont,
+    accentColor: defaultAccentColor,
+  };
+
+  const clipIdKey = clip?.id ?? '';
+  const clipBlobKey = clip?.blob instanceof Blob ? clip.blob : null;
+
   useEffect(() => {
+    const active = clipRef.current;
+    const defaults = defaultPrefsRef.current;
     exportAbortRef.current?.abort();
     exportAbortRef.current = null;
     setConfirmDelete(false);
@@ -134,15 +156,15 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setConfirmDiscardLarge(false);
     setShareMenuTarget(null);
     setVerifiedDuration(null);
-    setCues(clip?.subtitles || []);
+    setCues(active?.subtitles || []);
     setShowPreviewCaptions(true);
     setActiveCue(null);
     setSyncOffsetSec(0);
     setShowCueEditor(false);
-    setCaptionLang(defaultLanguage);
-    setCaptionStyle(defaultStyle);
-    setCaptionFont(defaultFont);
-    setCaptionColor(defaultAccentColor);
+    setCaptionLang(defaults.language);
+    setCaptionStyle(defaults.style);
+    setCaptionFont(defaults.font);
+    setCaptionColor(defaults.accentColor);
     setIsGeneratingCaptions(false);
     setCaptionStatus('');
     setCaptionError('');
@@ -153,11 +175,11 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setVideoFrameBox(null);
     setIsPreviewPlaying(false);
 
-    if (!clip || !(clip.blob instanceof Blob)) {
+    if (!active || !(active.blob instanceof Blob)) {
       setVideoUrl('');
       return;
     }
-    const url = URL.createObjectURL(clip.blob);
+    const url = URL.createObjectURL(active.blob);
     setVideoUrl(url);
     return () => {
       exportAbortRef.current?.abort();
@@ -174,7 +196,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
       }
       URL.revokeObjectURL(url);
     };
-  }, [clip, defaultAccentColor, defaultFont, defaultLanguage, defaultStyle]);
+  }, [clipBlobKey, clipIdKey]);
 
   useEffect(() => {
     const vid = previewVideoRef.current;
@@ -454,11 +476,15 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [effectiveCues, isPreviewPlaying, videoUrl]);
 
-  const handleGenerateAiCaptions = async () => {
+  const handleGenerateAiCaptions = async (targetLang?: SubtitleLanguage) => {
     if (isGeneratingCaptions || isExportingCaptioned) return;
+    const effectiveLang = targetLang ?? captionLang;
+    const langLabel =
+      effectiveLang === 'hi-IN' ? 'Hindi' : effectiveLang === 'en-US' ? 'English' : 'Hinglish';
     setIsGeneratingCaptions(true);
     setCaptionError('');
-    setCaptionStatus('Extracting audio...');
+    setShareMenuTarget(null);
+    setCaptionStatus(`Extracting audio (${langLabel})...`);
     try {
       let extracted: { chunks: ExtractedWavChunk[]; totalDurationSec: number } | null = null;
       if (clip.audioBlob && clip.audioBlob.size > 512) {
@@ -477,7 +503,9 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
 
       for (let i = 0; i < chunks.length; i++) {
         setCaptionStatus(
-          chunks.length > 1 ? `AI Captions ${i + 1}/${chunks.length}...` : 'Generating AI Captions...',
+          chunks.length > 1
+            ? `${langLabel} Captions ${i + 1}/${chunks.length}...`
+            : `Generating ${langLabel} Captions...`,
         );
         const res = await fetch('/api/captions', {
           method: 'POST',
@@ -485,7 +513,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
           body: JSON.stringify({
             audioBase64: chunks[i].audioBase64,
             mimeType: 'audio/wav',
-            languageHint: captionLang,
+            languageHint: effectiveLang,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -520,7 +548,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
         const cur = previewVideoRef.current.currentTime || 0;
         setActiveCue(lookupActiveCue(numbered, cur));
       }
-      onToast(`Generated ${numbered.length} caption lines — ready for .SRT & Video Export`);
+      onToast(`Generated ${numbered.length} ${langLabel} caption lines — ready for .SRT & Video Export`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Caption generation failed.';
       setCaptionError(msg);
@@ -528,6 +556,16 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     } finally {
       setIsGeneratingCaptions(false);
       setCaptionStatus('');
+    }
+  };
+
+  const handleSelectLanguage = (nextLang: SubtitleLanguage) => {
+    if (isGeneratingCaptions || isExportingCaptioned) return;
+    const changed = nextLang !== captionLang;
+    setCaptionLang(nextLang);
+    onLanguageChange?.(nextLang);
+    if (changed && cues.length > 0) {
+      void handleGenerateAiCaptions(nextLang);
     }
   };
 
@@ -832,8 +870,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                     key={lang.k}
                     type="button"
                     disabled={isGeneratingCaptions || isExportingCaptioned}
-                    onClick={() => setCaptionLang(lang.k)}
-                    className={`h-7 rounded-md px-2 text-[11px] font-semibold transition-colors ${
+                    onClick={() => handleSelectLanguage(lang.k)}
+                    className={`h-7 rounded-md px-2 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
                       captionLang === lang.k
                         ? 'bg-white text-black'
                         : 'bg-white/10 text-white/70 hover:text-white'
@@ -849,7 +887,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
               <button
                 type="button"
                 disabled={isGeneratingCaptions || isExportingCaptioned}
-                onClick={handleGenerateAiCaptions}
+                onClick={() => void handleGenerateAiCaptions()}
                 className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black transition-colors hover:bg-[#d5ff5c] disabled:opacity-60 whitespace-nowrap"
               >
                 {isGeneratingCaptions ? (
