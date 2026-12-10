@@ -47,6 +47,43 @@ export function parseTimecodeToSec(raw: string): number | null {
   return null;
 }
 
+function normalizeCueTimeline(
+  rawCues: SubtitleCue[],
+  maxDurationSec: number,
+  offsetSec: number,
+): SubtitleCue[] {
+  if (!rawCues.length) return [];
+  const sorted = [...rawCues].sort((a, b) => a.startSec - b.startSec);
+  const clipEndLimit = offsetSec + Math.max(0.6, maxDurationSec);
+
+  const normalized: SubtitleCue[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const start = Math.max(offsetSec, Math.min(clipEndLimit - 0.25, cur.startSec));
+    let end = Math.max(start + 0.25, Math.min(clipEndLimit, cur.endSec));
+
+    const next = sorted[i + 1];
+    if (next) {
+      const nextStart = Math.max(offsetSec, next.startSec);
+      if (end > nextStart) {
+        // Resolve overlap cleanly without leaving dead gap
+        end = Math.max(start + 0.2, nextStart);
+      } else if (nextStart - end <= 0.18) {
+        // Bridge tiny <180ms pauses so captions flow smoothly without visual flicker
+        end = nextStart;
+      }
+    }
+
+    normalized.push({
+      id: normalized.length + 1,
+      startSec: Number(start.toFixed(3)),
+      endSec: Number(end.toFixed(3)),
+      text: cur.text,
+    });
+  }
+  return normalized;
+}
+
 export function parseTimestampedTranscriptToCues(
   rawText: string,
   maxDurationSec = 30,
@@ -70,7 +107,7 @@ export function parseTimestampedTranscriptToCues(
       const text = match[3].trim();
       if (s !== null && e !== null && text) {
         const clampedStart = Math.max(0, s) + offsetSec;
-        const clampedEnd = Math.max(clampedStart + 0.4, e + offsetSec);
+        const clampedEnd = Math.max(clampedStart + 0.35, e + offsetSec);
         cues.push({
           id: cues.length + 1,
           startSec: clampedStart,
@@ -96,7 +133,7 @@ export function parseTimestampedTranscriptToCues(
       const joined = textLines.join(' ').trim();
       if (s !== null && e !== null && joined) {
         const clampedStart = Math.max(0, s) + offsetSec;
-        const clampedEnd = Math.max(clampedStart + 0.4, e + offsetSec);
+        const clampedEnd = Math.max(clampedStart + 0.35, e + offsetSec);
         cues.push({
           id: cues.length + 1,
           startSec: clampedStart,
@@ -108,7 +145,7 @@ export function parseTimestampedTranscriptToCues(
   }
 
   if (cues.length > 0) {
-    return cues;
+    return normalizeCueTimeline(cues, maxDurationSec, offsetSec);
   }
 
   // Fallback if transcript returned plain prose without timestamps
@@ -126,21 +163,25 @@ export function parseTimestampedTranscriptToCues(
   const chunks: string[] = [];
   for (const s of sentences) {
     const words = s.split(' ');
-    for (let i = 0; i < words.length; i += 8) {
-      const part = words.slice(i, i + 8).join(' ').trim();
+    for (let i = 0; i < words.length; i += 5) {
+      const part = words.slice(i, i + 5).join(' ').trim();
       if (part) chunks.push(part);
     }
   }
   if (!chunks.length) return [];
 
-  const span = Math.max(2, maxDurationSec);
+  const span = Math.max(1.5, maxDurationSec);
   const sliceSec = span / chunks.length;
-  return chunks.map((text, idx) => ({
-    id: idx + 1,
-    startSec: offsetSec + idx * sliceSec,
-    endSec: offsetSec + (idx + 1) * sliceSec,
-    text,
-  }));
+  return normalizeCueTimeline(
+    chunks.map((text, idx) => ({
+      id: idx + 1,
+      startSec: offsetSec + idx * sliceSec,
+      endSec: offsetSec + (idx + 1) * sliceSec,
+      text,
+    })),
+    maxDurationSec,
+    offsetSec,
+  );
 }
 
 function encodeMono16Wav(samples: Float32Array, sampleRate: number): Blob {

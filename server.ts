@@ -165,18 +165,20 @@ function extractReadableErrorMessage(err: unknown, fallback: string): string {
 function getCaptionPrompt(languageHint: string): string {
   const langRule =
     languageHint === 'hi-IN'
-      ? 'Transcribe accurately in spoken Hindi (Devanagari script) or English words as spoken.'
+      ? 'Transcribe accurately in natural spoken Hindi (Devanagari script) or English words as spoken.'
       : languageHint === 'en-IN'
-        ? 'Transcribe accurately in natural Hinglish or Indian English using clean Roman script so Reels captions stay easy to read.'
+        ? 'Transcribe accurately in natural Hinglish or Indian English using clean Roman script so Reels captions stay punchy and easy to read.'
         : 'Transcribe accurately in clear English.';
 
   return [
-    'Generate accurate, synced short Instagram Reels subtitle captions for the spoken audio.',
+    'Generate tightly synced, fast-flowing Instagram Reels subtitle captions for this creator video audio.',
     langRule,
-    'Output ONLY timestamped subtitle lines using this exact format (one segment per line, max 7-8 words per line):',
-    '[00:00.000 -> 00:02.400] First short phrase here',
-    '[00:02.400 -> 00:05.100] Next short phrase here',
-    'Do not add commentary, headers, or non-speech descriptions unless clearly spoken.',
+    'Break speech into short, punchy 3-5 word beats (1.0 to 2.5 seconds each) aligned precisely to when each phrase begins and ends.',
+    'Keep timestamps strictly sequential, non-overlapping, and matching exact voice timing.',
+    'Output ONLY timestamped subtitle lines in this exact format (one beat per line):',
+    '[00:00.000 -> 00:01.600] First short phrase',
+    '[00:01.600 -> 00:03.200] Next punchy beat',
+    'Do not add commentary, headers, or non-speech descriptions.',
   ].join('\n');
 }
 

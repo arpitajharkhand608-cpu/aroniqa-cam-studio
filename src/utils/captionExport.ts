@@ -14,7 +14,7 @@ export interface CaptionExportOptions {
 }
 
 function findActiveCueText(cues: SubtitleCue[], sec: number): string {
-  for (let i = 0; i < cues.length; i++) {
+  for (let i = cues.length - 1; i >= 0; i--) {
     const c = cues[i];
     if (sec >= c.startSec && sec <= c.endSec) {
       return c.text;

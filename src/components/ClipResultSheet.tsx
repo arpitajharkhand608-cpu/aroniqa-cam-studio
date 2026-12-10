@@ -97,6 +97,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   );
 
   const [videoFrameBox, setVideoFrameBox] = useState<{ width: number; height: number } | null>(null);
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -143,6 +144,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setIsExportingCaptioned(false);
     setExportProgress(null);
     setVideoFrameBox(null);
+    setIsPreviewPlaying(false);
 
     if (!clip || !(clip.blob instanceof Blob)) {
       setVideoUrl('');
@@ -389,13 +391,42 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
 
   const syncCueAtTime = (sec: number) => {
     if (!cues.length) {
-      if (activeCueText) setActiveCueText('');
+      setActiveCueText((prev) => (prev ? '' : prev));
       return;
     }
-    const found = cues.find((c) => sec >= c.startSec && sec <= c.endSec);
-    const next = found?.text || '';
-    if (next !== activeCueText) setActiveCueText(next);
+    let next = '';
+    for (let i = cues.length - 1; i >= 0; i--) {
+      const c = cues[i];
+      if (sec >= c.startSec && sec <= c.endSec) {
+        next = c.text;
+        break;
+      }
+    }
+    setActiveCueText((prev) => (prev === next ? prev : next));
   };
+
+  useEffect(() => {
+    if (!isPreviewPlaying || !videoUrl || !cues.length) return;
+    let rafId = 0;
+    const step = () => {
+      const vid = previewVideoRef.current;
+      if (vid && !vid.paused && !vid.ended) {
+        const sec = vid.currentTime || 0;
+        let next = '';
+        for (let i = cues.length - 1; i >= 0; i--) {
+          const c = cues[i];
+          if (sec >= c.startSec && sec <= c.endSec) {
+            next = c.text;
+            break;
+          }
+        }
+        setActiveCueText((prev) => (prev === next ? prev : next));
+        rafId = requestAnimationFrame(step);
+      }
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [cues, isPreviewPlaying, videoUrl]);
 
   const handleGenerateAiCaptions = async () => {
     if (isGeneratingCaptions || isExportingCaptioned) return;
@@ -599,15 +630,18 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                   }
                   measureVideoFrameBox();
                 }}
+                onPlay={() => setIsPreviewPlaying(true)}
+                onPause={() => setIsPreviewPlaying(false)}
+                onEnded={() => setIsPreviewPlaying(false)}
                 onTimeUpdate={(e) => syncCueAtTime(e.currentTarget.currentTime)}
                 onSeeked={(e) => syncCueAtTime(e.currentTarget.currentTime)}
                 className="max-h-[30vh] sm:max-h-[34vh] w-full bg-black object-contain"
               />
               {showPreviewCaptions &&
-                (activeCueText || (cues.length > 0 ? cues[0].text : '')) &&
+                (activeCueText || (!isPreviewPlaying && (previewVideoRef.current?.currentTime || 0) < 0.25 && cues.length > 0 ? cues[0].text : '')) &&
                 videoFrameBox &&
                 videoFrameBox.width > 0 && (() => {
-                  const previewRaw = activeCueText || (cues.length > 0 ? cues[0].text : '');
+                  const previewRaw = activeCueText || (!isPreviewPlaying && (previewVideoRef.current?.currentTime || 0) < 0.25 && cues.length > 0 ? cues[0].text : '');
                   const hasTwoTone =
                     resolvedVisuals.highlightColor.toLowerCase() !==
                     resolvedVisuals.textColor.toLowerCase();
