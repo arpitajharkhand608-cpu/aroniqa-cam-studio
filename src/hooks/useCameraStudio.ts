@@ -2349,13 +2349,24 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
     if (!cameraReady) return;
     autoHealEngine.registerHooks({
       onRecoverPreview: async () => {
-        await ensurePreviewActive();
+        if (stateRef.current.companionLayout !== 'phone-cam') {
+          await ensurePreviewActive();
+        }
+        const rv = remoteVideoRef.current;
+        if (rv && rv.paused && rv.srcObject) {
+          rv.play().catch(() => {});
+        }
         if (stateRef.current.recording) {
           void keepAwake.acquire();
         }
       },
       onDownshiftPerformance: () => {
         onAutoDownshift?.();
+      },
+      onRestorePerformance: () => {
+        if (!stateRef.current.exportSpec.disableBlur) {
+          document.documentElement.classList.remove('perf-lite');
+        }
       },
       onUnlockStuckState: () => {
         const now = Date.now();
@@ -2374,8 +2385,15 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
         if (v && v.paused && vt?.readyState === 'live' && !flippingRef.current) {
           v.play().catch(() => {});
         }
+        const rv = remoteVideoRef.current;
+        if (rv && rv.paused && rv.srcObject) {
+          rv.play().catch(() => {});
+        }
         if (audioCtxRef.current?.state === 'suspended') {
           audioCtxRef.current.resume().catch(() => {});
+        }
+        if (!stateRef.current.recording && rawAudioTrackRef.current?.readyState === 'ended') {
+          void refreshDevices();
         }
       },
       getActiveClipId: () => chunkSinkRef.current?.clipId || null,
@@ -2384,7 +2402,7 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
     return () => {
       autoHealEngine.unregisterHooks();
     };
-  }, [cameraReady, ensurePreviewActive, onAutoDownshift]);
+  }, [cameraReady, ensurePreviewActive, onAutoDownshift, refreshDevices]);
 
   const getActiveVideoStream = useCallback(() => streamRef.current, []);
 
