@@ -22,6 +22,7 @@ interface PairPhoneModalProps {
   wsConnected: boolean;
   phoneConnected: boolean;
   rtcState: 'idle' | 'connecting' | 'live' | 'reconnecting';
+  usingRelayFallback?: boolean;
   mode: CompanionMode;
   phoneStatus: CompanionPhoneStatus;
   onClose: () => void;
@@ -37,6 +38,7 @@ export const PairPhoneModal: React.FC<PairPhoneModalProps> = ({
   wsConnected,
   phoneConnected,
   rtcState,
+  usingRelayFallback = false,
   mode,
   phoneStatus,
   onClose,
@@ -123,22 +125,28 @@ export const PairPhoneModal: React.FC<PairPhoneModalProps> = ({
     icon: React.ReactNode;
   }> = [
     {
-      key: 'remote',
-      title: '1. Studio Remote (True 4K)',
-      subtitle: 'Phone records Front/Back camera locally · Laptop acts as Remote',
-      icon: <Smartphone className="h-4 w-4 shrink-0" />,
-    },
-    {
       key: 'dual-pip',
-      title: '2A. Dual-Cam PiP',
-      subtitle: 'Phone + Laptop webcam combined in 1 video',
+      title: '1. Cam-in-Cam PiP (Laptop Save)',
+      subtitle: 'Mobile Camera full screen + Laptop webcam corner · Save on Laptop',
       icon: <Layers className="h-4 w-4 shrink-0" />,
     },
     {
+      key: 'phone-cam',
+      title: '2. Mobile Camera Only (Laptop Save)',
+      subtitle: 'Use Mobile Camera instead of Laptop webcam · Save & Edit on Laptop',
+      icon: <Video className="h-4 w-4 shrink-0" />,
+    },
+    {
       key: 'dual-split',
-      title: '2B. Dual-Cam 50/50 Split',
-      subtitle: 'Phone + Laptop webcam side-by-side or top/bottom',
+      title: '3. Dual-Cam 50/50 Split (Laptop Save)',
+      subtitle: 'Mobile + Laptop webcam side-by-side in 1 Reel',
       icon: <SplitSquareVertical className="h-4 w-4 shrink-0" />,
+    },
+    {
+      key: 'remote',
+      title: '4. Studio Remote (True 4K on Phone)',
+      subtitle: '100% raw sensor 4K records & saves directly inside Phone',
+      icon: <Smartphone className="h-4 w-4 shrink-0" />,
     },
   ];
 
@@ -161,7 +169,9 @@ export const PairPhoneModal: React.FC<PairPhoneModalProps> = ({
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
                   step3Done
-                    ? 'bg-[#c8ff2e]'
+                    ? usingRelayFallback
+                      ? 'bg-amber-400'
+                      : 'bg-[#c8ff2e]'
                     : wsConnected
                       ? 'animate-pulse bg-[#c8ff2e]'
                       : 'bg-white/40'
@@ -169,10 +179,12 @@ export const PairPhoneModal: React.FC<PairPhoneModalProps> = ({
               />
               {phoneConnected
                 ? rtcState === 'live'
-                  ? `Connected · ${phoneStatus.facing === 'user' ? 'Front' : 'Rear'} camera live`
+                  ? usingRelayFallback
+                    ? `Relay Active · Use same Wi-Fi/USB or Phone 4K for HD`
+                    : `Connected · ${phoneStatus.facing === 'user' ? 'Front' : 'Rear'} HD WebRTC live`
                   : 'Phone joined! Tap Allow Camera on your phone...'
                 : wsConnected
-                  ? 'Scan QR — camera opens & connects automatically'
+                  ? 'Google Lens se QR scan karein — Cam-in-Cam auto-connect hoga'
                   : 'Starting pairing room...'}
             </p>
           </div>

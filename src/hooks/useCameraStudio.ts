@@ -46,7 +46,7 @@ export interface VideoDeviceOption {
 }
 
 export type MirrorMode = 'auto' | 'mirror' | 'true';
-export type CompanionLayoutMode = 'none' | 'remote' | 'dual-pip' | 'dual-split';
+export type CompanionLayoutMode = 'none' | 'remote' | 'phone-cam' | 'dual-pip' | 'dual-split';
 
 interface UseCameraStudioOptions {
   aspect: AspectKey;
@@ -249,6 +249,12 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
   previewPausedRef.current = previewPaused;
   const facingRef = useRef<'user' | 'environment'>(facing);
   facingRef.current = facing;
+  const companionStreamRef = useRef<MediaStream | null>(companionStream);
+  companionStreamRef.current = companionStream;
+  const selectedMicIdRef = useRef(selectedMicId);
+  selectedMicIdRef.current = selectedMicId;
+  const knownMicIdsRef = useRef<Set<string>>(new Set());
+  const micAutoRecoveringRef = useRef(false);
 
   const onFinalizeSubtitlesRef = useRef(onFinalizeSubtitles);
   onFinalizeSubtitlesRef.current = onFinalizeSubtitles;
@@ -360,6 +366,9 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
         hwTrack.enabled = !stateRef.current.micMuted;
       }
       rawAudioTrackRef.current = hwTrack;
+      const isBt = /bluetooth|bt |hands-free|hfp|airpods|buds|earbuds|headset/i.test(
+        hwTrack?.label || '',
+      );
 
       try {
         const Ctx =
@@ -373,13 +382,13 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
         gain.gain.value = stateRef.current.micMuted ? 0 : 1;
 
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = deviceProfile.isLowRam ? 64 : 128;
+        analyser.fftSize = deviceProfile.isLowRam || isBt ? 64 : 128;
         analyser.smoothingTimeConstant = 0.65;
 
         const dest = ctx.createMediaStreamDestination();
 
-        if (deviceProfile.isLowRam) {
-          // Ultra-lightweight WebAudio path on 1GB-2GB Android: zero Biquad/Compressor CPU tax
+        if (deviceProfile.isLowRam || isBt) {
+          // Ultra-lightweight zero-lag path for low-RAM & Bluetooth SCO/HFP headsets
           src.connect(gain);
           gain.connect(analyser);
           analyser.connect(dest);
@@ -424,6 +433,13 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
       stopMic();
       const attempts: MediaTrackConstraints[] = deviceId
         ? [
+            // First try clean device-specific constraints without forcing 48kHz (faster & safer on Bluetooth HFP/SCO)
+            {
+              deviceId: { exact: deviceId },
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
             {
               deviceId: { exact: deviceId },
               echoCancellation: true,
@@ -431,12 +447,6 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
               autoGainControl: true,
               sampleRate: { ideal: 48000 },
               channelCount: { ideal: 1 },
-            },
-            {
-              deviceId: { exact: deviceId },
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
             },
             { deviceId: { ideal: deviceId } },
             {
@@ -450,7 +460,6 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
-              sampleRate: { ideal: 48000 },
               channelCount: { ideal: 1 },
             },
             {
@@ -857,7 +866,7 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
         ctx.restore();
       };
 
-      if (compLayout === 'remote' && hasRemote && rv) {
+      if ((compLayout === 'remote' || compLayout === 'phone-cam') && hasRemote && rv) {
         drawVideoCover(rv, 0, 0, cw, ch, z, remoteMirrored);
       } else if (compLayout === 'dual-pip' && hasRemote && rv) {
         drawVideoCover(rv, 0, 0, cw, ch, 1, remoteMirrored);
@@ -1013,7 +1022,7 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
-            ...(selectedMicId ? { deviceId: { exact: selectedMicId } } : {}),
+            ...(selectedMicId ? { deviceId: { ideal: selectedMicId } } : {}),
           },
         });
         const vTracks = combined.getVideoTracks();
@@ -1079,7 +1088,12 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
               kindLabel: classifyMic(d.label || ''),
             }));
           setMics(audioInputs);
-          setSelectedMicId((prev) => prev || audioInputs[0]?.deviceId || '');
+          knownMicIdsRef.current = new Set(audioInputs.map((m) => m.deviceId).filter(Boolean));
+          const activeAudioId =
+            combinedAudioStream?.getAudioTracks()?.[0]?.getSettings?.()?.deviceId ||
+            rawAudioTrackRef.current?.getSettings?.()?.deviceId ||
+            '';
+          setSelectedMicId((prev) => activeAudioId || prev || audioInputs[0]?.deviceId || '');
 
           const videoInputs = devs
             .filter((d) => d.kind === 'videoinput' && d.deviceId)
@@ -1156,10 +1170,66 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
           kindLabel: classifyMic(d.label || ''),
         }));
       setMics(audioInputs);
-      setSelectedMicId((prev) => {
-        if (prev && audioInputs.some((m) => m.deviceId === prev)) return prev;
-        return audioInputs[0]?.deviceId || '';
-      });
+
+      const prevIds = knownMicIdsRef.current;
+      const nextIds = new Set(audioInputs.map((m) => m.deviceId).filter(Boolean));
+      const newlyAddedExternal =
+        prevIds.size > 0
+          ? audioInputs.find(
+              (m) =>
+                m.deviceId &&
+                m.deviceId !== 'default' &&
+                !prevIds.has(m.deviceId) &&
+                (m.kindLabel === 'Bluetooth' || m.kindLabel === 'USB' || m.kindLabel === 'Wired'),
+            )
+          : undefined;
+      knownMicIdsRef.current = nextIds;
+
+      const currentMicId = selectedMicIdRef.current;
+      const currentStillExists = !currentMicId || audioInputs.some((m) => m.deviceId === currentMicId);
+      const trackDead = rawAudioTrackRef.current?.readyState === 'ended';
+
+      if (!stateRef.current.recording && !micAutoRecoveringRef.current && audioInputs.length > 0) {
+        if (newlyAddedExternal && newlyAddedExternal.deviceId !== currentMicId) {
+          micAutoRecoveringRef.current = true;
+          try {
+            const ok = await startMic(newlyAddedExternal.deviceId);
+            if (ok) {
+              setSelectedMicId(newlyAddedExternal.deviceId);
+              onToast(`Mic connected: ${newlyAddedExternal.label}`);
+            }
+          } finally {
+            micAutoRecoveringRef.current = false;
+          }
+        } else if (!currentStillExists || trackDead) {
+          micAutoRecoveringRef.current = true;
+          try {
+            const fallback =
+              audioInputs.find((m) => m.kindLabel === 'Built-in') ||
+              audioInputs.find((m) => m.deviceId === 'default') ||
+              audioInputs[0];
+            if (fallback) {
+              const ok = await startMic(fallback.deviceId);
+              if (ok) {
+                setSelectedMicId(fallback.deviceId);
+                onToast(`Mic switched to ${fallback.label}`);
+              }
+            }
+          } finally {
+            micAutoRecoveringRef.current = false;
+          }
+        } else {
+          setSelectedMicId((prev) => {
+            if (prev && audioInputs.some((m) => m.deviceId === prev)) return prev;
+            return audioInputs[0]?.deviceId || '';
+          });
+        }
+      } else {
+        setSelectedMicId((prev) => {
+          if (prev && audioInputs.some((m) => m.deviceId === prev)) return prev;
+          return audioInputs[0]?.deviceId || '';
+        });
+      }
 
       const videoInputs = devs
         .filter((d) => d.kind === 'videoinput' && d.deviceId)
@@ -1178,7 +1248,7 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
     } catch {
       // ignore enumeration failure
     }
-  }, []);
+  }, [onToast, startMic]);
 
   useEffect(() => {
     const md = navigator.mediaDevices;
@@ -1721,6 +1791,10 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
 
   const selectMic = useCallback(
     async (deviceId: string) => {
+      if (stateRef.current.recording) {
+        onToast('Stop recording before switching microphone');
+        return;
+      }
       setSelectedMicId(deviceId);
       const ok = await startMic(deviceId);
       const activeLabel = rawAudioTrackRef.current?.label || '';
@@ -1935,12 +2009,22 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
       return;
     }
 
+    const compLayoutNow = stateRef.current.companionLayout;
+    const compVideoTrack = companionStreamRef.current?.getVideoTracks()?.[0];
+    const hasLiveCompanion = Boolean(
+      (compLayoutNow === 'phone-cam' || compLayoutNow === 'dual-pip' || compLayoutNow === 'dual-split') &&
+        compVideoTrack &&
+        compVideoTrack.readyState === 'live',
+    );
+
     // Recover camera stream, <video> playback, AudioContext, and mic track if Android
     // paused or reclaimed them while playing the previous recorded clip!
-    await ensurePreviewActive();
+    if (compLayoutNow !== 'phone-cam') {
+      await ensurePreviewActive();
+    }
     const rawStream = streamRef.current;
     const liveVideoTrack = rawStream?.getVideoTracks()?.[0];
-    if (!rawStream || !liveVideoTrack || liveVideoTrack.readyState !== 'live') {
+    if ((!rawStream || !liveVideoTrack || liveVideoTrack.readyState !== 'live') && !hasLiveCompanion) {
       keepAwake.release();
       onToast('Camera paused — tap Start again');
       return;
@@ -2055,7 +2139,7 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
       syntheticVideoTrackRef.current?.stop();
       syntheticVideoTrackRef.current = null;
       let stream: MediaStream;
-      if (mode === 'bypass') {
+      if (mode === 'bypass' && liveVideoTrack) {
         stream = new MediaStream([liveVideoTrack]);
       } else {
         stream = canvas.captureStream(spec.fps);

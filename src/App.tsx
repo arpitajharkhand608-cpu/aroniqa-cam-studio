@@ -22,6 +22,7 @@ import {
   Unplug,
   Upload,
   Usb,
+  Video,
   WifiOff,
   Zap,
   ZapOff,
@@ -426,6 +427,7 @@ export default function App() {
   const pair = useCompanionPair({
     role: companionRole,
     initialCode: companionRole === 'phone' ? initialPairCode : '',
+    targetFps: prefs.fps,
     getActiveVideoStream: studio.getActiveVideoStream,
     streamEpoch: studio.streamEpoch,
     phoneStatus: {
@@ -477,8 +479,22 @@ export default function App() {
 
   const isRemoteStudioActive =
     companionRole === 'host' && pair.active && pair.phoneConnected && pair.mode === 'remote';
+  const isPhonePrimaryCam =
+    companionRole === 'host' &&
+    pair.active &&
+    pair.phoneConnected &&
+    (pair.mode === 'remote' || pair.mode === 'phone-cam' || pair.mode === 'dual-pip');
   const isRemoteRecording = isRemoteStudioActive && pair.remotePhoneStatus.recording;
   const isEffectiveRecording = studio.recording || isRemoteRecording;
+
+  const isAndroidInAppBrowser =
+    typeof navigator !== 'undefined' &&
+    /android/i.test(navigator.userAgent) &&
+    /GSA\/|GoogleApp|\bwv\b|FBAN|FBAV|Instagram/i.test(navigator.userAgent);
+  const openInChromeUrl =
+    typeof window !== 'undefined' && isAndroidInAppBrowser
+      ? `intent://${window.location.host}${window.location.pathname}${window.location.search}#Intent;scheme=${window.location.protocol === 'http:' ? 'http' : 'https'};package=com.android.chrome;end`
+      : '';
 
   const hasUnsavedLargeTake = Boolean(
     activeClip && !activeClip.fromGallery && activeClip.clip.size > 200 * 1024 * 1024,
@@ -512,6 +528,7 @@ export default function App() {
     companionRole === 'host' && pair.active && pair.phoneConnected && pair.rtcState === 'live';
   const prevPairedLiveRef = useRef(false);
   const autoCompleteActionsRef = useRef({
+    pairMode: pair.mode,
     setCompanionMode: pair.setCompanionMode,
     tryAutoStartCamera: studio.tryAutoStartCamera,
     startRemoteStage: studio.startRemoteStage,
@@ -519,6 +536,7 @@ export default function App() {
     showToast,
   });
   autoCompleteActionsRef.current = {
+    pairMode: pair.mode,
     setCompanionMode: pair.setCompanionMode,
     tryAutoStartCamera: studio.tryAutoStartCamera,
     startRemoteStage: studio.startRemoteStage,
@@ -539,14 +557,25 @@ export default function App() {
       prevPairedLiveRef.current = true;
       const acts = autoCompleteActionsRef.current;
       setShowPairModal(false);
-      acts.showToast('Phone connected! Live camera feed active');
       if (!acts.cameraReady) {
         void acts.tryAutoStartCamera().then((ok) => {
-          if (!ok) {
-            acts.setCompanionMode('remote');
+          if (ok) {
+            if (acts.pairMode !== 'dual-pip' && acts.pairMode !== 'phone-cam' && acts.pairMode !== 'dual-split') {
+              acts.setCompanionMode('dual-pip');
+            }
+            acts.showToast('Cam-in-Cam live! Mobile + Laptop ready');
+          } else {
+            acts.setCompanionMode('phone-cam');
             acts.startRemoteStage();
+            acts.showToast('Mobile Camera live on Laptop! Ready to record');
           }
         });
+      } else {
+        acts.showToast(
+          acts.pairMode === 'phone-cam'
+            ? 'Mobile Camera live on Laptop!'
+            : 'Cam-in-Cam PiP live! Mobile + Laptop ready',
+        );
       }
     }, 450);
 
@@ -877,6 +906,11 @@ export default function App() {
         if (!studio.cameraReady) {
           await studio.tryAutoStartCamera();
         }
+        // Prevent built-in webcam vs USB camera collision when opening USB Dual-Cam
+        const otherMainCam = studio.cameras.find((c) => c.deviceId !== deviceId);
+        if (studio.selectedCameraId === deviceId && otherMainCam) {
+          await studio.selectCamera(otherMainCam.deviceId);
+        }
 
         if (usbStreamRef.current) {
           usbStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -904,14 +938,14 @@ export default function App() {
     [showToast, studio, usbCompanion.deviceId],
   );
 
-  const activeFacing = isRemoteStudioActive ? pair.remotePhoneStatus.facing : studio.facing;
-  const activeTorch = isRemoteStudioActive ? pair.remotePhoneStatus.torch : studio.torch;
-  const activeTorchSupported = isRemoteStudioActive
+  const activeFacing = isPhonePrimaryCam ? pair.remotePhoneStatus.facing : studio.facing;
+  const activeTorch = isPhonePrimaryCam ? pair.remotePhoneStatus.torch : studio.torch;
+  const activeTorchSupported = isPhonePrimaryCam
     ? pair.remotePhoneStatus.torchSupported
     : studio.caps.torchSupported;
 
   const handlePrimaryFlip = () => {
-    if (isRemoteStudioActive) {
+    if (isPhonePrimaryCam) {
       if (pair.remotePhoneStatus.recording) {
         showToast('Stop recording on phone before switching Front/Back camera');
         return;
@@ -923,7 +957,7 @@ export default function App() {
   };
 
   const handlePrimaryTorch = () => {
-    if (isRemoteStudioActive) {
+    if (isPhonePrimaryCam) {
       pair.sendRemoteTorch();
       return;
     }
@@ -1177,17 +1211,27 @@ export default function App() {
                 )}
 
                 {companionRole === 'phone' && (
-                  <div className="mt-3.5 flex w-full items-center justify-between gap-2 rounded-2xl border border-[#c8ff2e]/40 bg-[#c8ff2e]/10 px-3.5 py-2.5 text-xs">
-                    <span className="font-bold text-[#c8ff2e]">
-                      {pair.hostConnected ? '✓ Laptop Connected' : 'Connecting Laptop'} · {pair.roomCode || initialPairCode}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={leavePhonePairMode}
-                      className="text-[11px] font-semibold text-white/75 underline underline-offset-2 hover:text-white"
-                    >
-                      Unpair
-                    </button>
+                  <div className="mt-3.5 w-full space-y-2">
+                    <div className="flex w-full items-center justify-between gap-2 rounded-2xl border border-[#c8ff2e]/40 bg-[#c8ff2e]/10 px-3.5 py-2.5 text-xs">
+                      <span className="font-bold text-[#c8ff2e]">
+                        {pair.hostConnected ? '✓ Laptop Connected' : 'Connecting Laptop'} · {pair.roomCode || initialPairCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={leavePhonePairMode}
+                        className="text-[11px] font-semibold text-white/75 underline underline-offset-2 hover:text-white"
+                      >
+                        Unpair
+                      </button>
+                    </div>
+                    {isAndroidInAppBrowser && openInChromeUrl && (
+                      <a
+                        href={openInChromeUrl}
+                        className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-white px-3 text-xs font-bold text-black hover:bg-white/90"
+                      >
+                        Open in Chrome (Recommended for Google Lens)
+                      </a>
+                    )}
                   </div>
                 )}
 
@@ -1280,12 +1324,17 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            pair.setCompanionMode('remote');
-                            studio.startRemoteStage();
+                            pair.setCompanionMode('dual-pip');
+                            void studio.tryAutoStartCamera().then((ok) => {
+                              if (!ok) {
+                                pair.setCompanionMode('phone-cam');
+                                studio.startRemoteStage();
+                              }
+                            });
                           }}
                           className="flex h-10 items-center justify-center rounded-full bg-[#c8ff2e] px-3 text-xs font-bold text-black hover:bg-[#d5ff5c]"
                         >
-                          <span className="truncate">Open Phone 4K</span>
+                          <span className="truncate">Open Cam-in-Cam</span>
                         </button>
                       ) : (
                         <button
@@ -1404,7 +1453,14 @@ export default function App() {
                 <div className="rounded-lg bg-black/55 px-2 py-1 font-mono-num text-white/75">
                   {companionRole === 'phone' ? (
                     <span className="text-[#c8ff2e]">
-                      Paired · {pair.mode === 'remote' ? '4K Remote' : pair.mode === 'dual-pip' ? 'Dual PiP' : 'Dual Split'}
+                      Paired ·{' '}
+                      {pair.mode === 'remote'
+                        ? 'Phone 4K Master'
+                        : pair.mode === 'phone-cam'
+                          ? 'Mobile Cam → Laptop'
+                          : pair.mode === 'dual-pip'
+                            ? 'Cam-in-Cam PiP'
+                            : 'Dual Split'}
                     </span>
                   ) : companionRole === 'host' && usbCompanion.mode !== 'none' ? (
                     <span className="text-[#c8ff2e]">
@@ -1414,9 +1470,11 @@ export default function App() {
                     <span className="text-[#c8ff2e]">
                       {pair.mode === 'remote'
                         ? `Phone 4K (${pair.remotePhoneStatus.facing === 'user' ? 'Front' : 'Rear'})`
-                        : pair.mode === 'dual-pip'
-                          ? 'Dual-Cam PiP'
-                          : 'Dual-Cam Split'}
+                        : pair.mode === 'phone-cam'
+                          ? 'Mobile Cam · Laptop Save'
+                          : pair.mode === 'dual-pip'
+                            ? 'Cam-in-Cam PiP'
+                            : 'Dual-Cam Split'}
                     </span>
                   ) : (
                     <>
@@ -1427,9 +1485,45 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Phone Companion Mode Compact Disconnect Pill when paired (kept top-left below VU meter to never collide with IG icons or Exposure bar) */}
+              {/* Host Quick Mode Bar & Quality Guard when Mobile QR Paired */}
+              {companionRole === 'host' && pair.active && pair.phoneConnected && (
+                <div className="absolute top-12 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1 rounded-xl border border-white/15 bg-black/75 p-1 backdrop-blur-md">
+                    {(
+                      [
+                        { key: 'dual-pip', label: 'Cam-in-Cam' },
+                        { key: 'phone-cam', label: 'Mobile Cam' },
+                        { key: 'dual-split', label: 'Split' },
+                        { key: 'remote', label: 'Phone 4K' },
+                      ] as Array<{ key: CompanionMode; label: string }>
+                    ).map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        disabled={isEffectiveRecording}
+                        onClick={() => pair.setCompanionMode(m.key)}
+                        className={`rounded-lg px-2 py-1 text-[10px] font-bold transition-colors disabled:opacity-45 ${
+                          pair.mode === m.key
+                            ? 'bg-[#c8ff2e] text-black'
+                            : 'text-white/75 hover:bg-white/10'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {pair.usingRelayFallback && pair.mode !== 'remote' && (
+                    <div className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-2 py-1 text-[10px] font-semibold text-amber-200 backdrop-blur-md">
+                      Weak Wi-Fi Relay · Use Hotspot, USB, or Phone 4K for HD
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Phone Companion Mode Compact Disconnect Pill + Chrome link if opened via Google Lens WebView */}
               {companionRole === 'phone' && (
-                <div className="absolute top-12 left-3 z-20 flex items-center gap-1.5 rounded-xl border border-[#c8ff2e]/40 bg-black/75 px-2.5 py-1 text-[11px] backdrop-blur-md">
+                <div className="absolute top-12 left-3 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-[#c8ff2e]/40 bg-black/75 px-2.5 py-1 text-[11px] backdrop-blur-md">
                   <span
                     className={`h-2 w-2 rounded-full ${
                       pair.rtcState === 'live' ? 'bg-[#c8ff2e]' : 'bg-amber-400 animate-pulse'
@@ -1445,6 +1539,14 @@ export default function App() {
                     <Unplug className="h-3 w-3" />
                     Unpair
                   </button>
+                  {isAndroidInAppBrowser && openInChromeUrl && (
+                    <a
+                      href={openInChromeUrl}
+                      className="rounded-lg bg-[#c8ff2e] px-2 py-0.5 text-[10px] font-bold text-black"
+                    >
+                      Open in Chrome
+                    </a>
+                  )}
                 </div>
               )}
 
@@ -1908,12 +2010,13 @@ export default function App() {
 
                   {pair.phoneConnected ? (
                     <div className="space-y-2 border-t border-white/10 pt-2.5">
-                      <div className="grid grid-cols-3 gap-1">
+                      <div className="grid grid-cols-2 gap-1">
                         {(
                           [
-                            { key: 'remote', label: '1. 4K Remote', icon: <Smartphone className="h-3 w-3" /> },
-                            { key: 'dual-pip', label: '2A. PiP', icon: <Layers className="h-3 w-3" /> },
-                            { key: 'dual-split', label: '2B. Split', icon: <SplitSquareVertical className="h-3 w-3" /> },
+                            { key: 'dual-pip', label: 'Cam-in-Cam PiP', icon: <Layers className="h-3 w-3" /> },
+                            { key: 'phone-cam', label: 'Mobile Cam Only', icon: <Video className="h-3 w-3" /> },
+                            { key: 'dual-split', label: '50/50 Split', icon: <SplitSquareVertical className="h-3 w-3" /> },
+                            { key: 'remote', label: 'Phone 4K', icon: <Smartphone className="h-3 w-3" /> },
                           ] as Array<{ key: CompanionMode; label: string; icon: React.ReactNode }>
                         ).map((item) => (
                           <button
@@ -2169,6 +2272,7 @@ export default function App() {
             selectedMicId={studio.selectedMicId}
             micMuted={studio.micMuted}
             audioLevel={studio.audioLevel}
+            recording={studio.recording}
             voiceoverTrack={voiceoverTrack}
             useVoiceoverInTake={useVoiceoverInTake}
             onClose={() => setShowMicSheet(false)}
@@ -2279,6 +2383,7 @@ export default function App() {
             wsConnected={pair.wsConnected}
             phoneConnected={pair.phoneConnected}
             rtcState={pair.rtcState}
+            usingRelayFallback={pair.usingRelayFallback}
             mode={pair.mode}
             phoneStatus={pair.remotePhoneStatus}
             onClose={() => setShowPairModal(false)}

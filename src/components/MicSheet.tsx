@@ -10,6 +10,7 @@ interface MicSheetProps {
   selectedMicId: string;
   micMuted: boolean;
   audioLevel: number;
+  recording?: boolean;
   voiceoverTrack: VoiceoverTrack | null;
   useVoiceoverInTake: boolean;
   onClose: () => void;
@@ -24,6 +25,7 @@ export const MicSheet: React.FC<MicSheetProps> = ({
   selectedMicId,
   micMuted,
   audioLevel,
+  recording = false,
   voiceoverTrack,
   useVoiceoverInTake,
   onClose,
@@ -47,7 +49,11 @@ export const MicSheet: React.FC<MicSheetProps> = ({
         <div className="mb-3 flex items-center justify-between">
           <div>
             <h2 className="font-display text-base font-bold text-white">Audio Studio</h2>
-            <p className="text-xs text-white/55">Direct Bluetooth &amp; hardware mic capture active</p>
+            <p className="text-xs text-white/55">
+              {recording
+                ? 'Recording active — mic selection locked for clean audio'
+                : 'Auto-switches Bluetooth, USB & Wired mics cleanly'}
+            </p>
           </div>
           <button
             type="button"
@@ -112,11 +118,12 @@ export const MicSheet: React.FC<MicSheetProps> = ({
                 <button
                   key={m.deviceId}
                   type="button"
+                  disabled={recording}
                   onClick={() => {
                     onSelectMic(m.deviceId);
                     onClose();
                   }}
-                  className="flex min-h-[52px] w-full items-center justify-between gap-3 py-2.5 text-left hover:bg-white/[0.03]"
+                  className="flex min-h-[52px] w-full items-center justify-between gap-3 py-2.5 text-left hover:bg-white/[0.03] disabled:opacity-50"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <Mic className={`h-4 w-4 shrink-0 ${active ? 'text-[#c8ff2e]' : 'text-white/50'}`} />

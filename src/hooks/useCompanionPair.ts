@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export type CompanionMode = 'remote' | 'dual-pip' | 'dual-split';
+export type CompanionMode = 'remote' | 'phone-cam' | 'dual-pip' | 'dual-split';
 
 export interface CompanionPhoneStatus {
   facing: 'user' | 'environment';
@@ -15,6 +15,7 @@ export interface CompanionPhoneStatus {
 interface UseCompanionPairOptions {
   role: 'host' | 'phone';
   initialCode?: string;
+  targetFps?: 30 | 60;
   getActiveVideoStream?: () => MediaStream | null;
   streamEpoch?: number;
   phoneStatus?: CompanionPhoneStatus;
@@ -29,6 +30,7 @@ const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
   ],
 };
 
@@ -41,6 +43,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
   const {
     role,
     initialCode = '',
+    targetFps = 30,
     getActiveVideoStream,
     streamEpoch = 0,
     phoneStatus,
@@ -56,9 +59,10 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
   const [roomCode, setRoomCode] = useState(initialCode.toUpperCase());
   const [hostConnected, setHostConnected] = useState(role === 'host');
   const [phoneConnected, setPhoneConnected] = useState(false);
-  const [mode, setModeState] = useState<CompanionMode>('remote');
+  const [mode, setModeState] = useState<CompanionMode>('dual-pip');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [rtcState, setRtcState] = useState<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
+  const [usingRelayFallback, setUsingRelayFallback] = useState(false);
   const [pairError, setPairError] = useState('');
   const [remotePhoneStatus, setRemotePhoneStatus] = useState<CompanionPhoneStatus>({
     facing: 'environment',
@@ -92,6 +96,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
   const relayPhoneCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const callbacksRef = useRef({
+    targetFps,
     getActiveVideoStream,
     onRemoteFlip,
     onRemoteTorch,
@@ -101,6 +106,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
     phoneStatus,
   });
   callbacksRef.current = {
+    targetFps,
     getActiveVideoStream,
     onRemoteFlip,
     onRemoteTorch,
@@ -139,6 +145,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
       pcRef.current = null;
     }
     setRemoteStream(null);
+    setUsingRelayFallback(false);
     setRtcState('idle');
   }, [stopRelayStream]);
 
@@ -225,9 +232,10 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
-      params.encodings[0].maxBitrate = 12_000_000;
+      const desiredFps = callbacksRef.current.targetFps >= 60 ? 60 : 30;
+      params.encodings[0].maxBitrate = desiredFps >= 60 ? 24_000_000 : 18_000_000;
       params.encodings[0].scaleResolutionDownBy = 1.0;
-      params.encodings[0].maxFramerate = 30;
+      params.encodings[0].maxFramerate = desiredFps;
       params.degradationPreference = 'maintain-resolution';
       await sender.setParameters(params);
     } catch {
@@ -290,6 +298,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
           relayStreamRef.current = null;
         }
         webrtcTrackActiveRef.current = true;
+        setUsingRelayFallback(false);
         setRemoteStream(incoming);
         setRtcState('live');
       };
@@ -371,8 +380,9 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
           ctx.drawImage(img, 0, 0, w, h);
         }
         if (!relayStreamRef.current && typeof canvas.captureStream === 'function') {
-          const captured = canvas.captureStream(20);
+          const captured = canvas.captureStream(24);
           relayStreamRef.current = captured;
+          setUsingRelayFallback(true);
           setRemoteStream(captured);
           setRtcState('live');
         }
@@ -412,7 +422,12 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
         const pConn = Boolean(msg.phoneConnected);
         setHostConnected(hConn);
         setPhoneConnected(pConn);
-        if (msg.mode === 'remote' || msg.mode === 'dual-pip' || msg.mode === 'dual-split') {
+        if (
+          msg.mode === 'remote' ||
+          msg.mode === 'phone-cam' ||
+          msg.mode === 'dual-pip' ||
+          msg.mode === 'dual-split'
+        ) {
           setModeState(msg.mode);
         }
         if (msg.phoneStatus && typeof msg.phoneStatus === 'object') {
@@ -636,6 +651,24 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
     }
   }, [active, ensurePhoneOffer, hostConnected, role, streamEpoch, wsConnected]);
 
+  // Apply FPS/bitrate upgrades dynamically when user toggles 30fps <-> 60fps
+  useEffect(() => {
+    if (role !== 'phone' || !senderRef.current) return;
+    try {
+      const params = senderRef.current.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      const desiredFps = targetFps >= 60 ? 60 : 30;
+      params.encodings[0].maxBitrate = desiredFps >= 60 ? 24_000_000 : 18_000_000;
+      params.encodings[0].maxFramerate = desiredFps;
+      params.degradationPreference = 'maintain-resolution';
+      void senderRef.current.setParameters(params).catch(() => {});
+    } catch {
+      // ignore on unsupported WebViews
+    }
+  }, [role, targetFps]);
+
   // Automatic WebSocket / HTTP JPEG frame relay fallback if WebRTC ICE cannot establish within 2.8s
   useEffect(() => {
     if (role !== 'phone' || !active || !hostConnected || !wsConnected) return;
@@ -678,7 +711,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
         }
         if (video.videoWidth < 2 || video.videoHeight < 2 || video.readyState < 2) return;
 
-        const maxDim = 640;
+        const maxDim = 720;
         const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
         const w = Math.max(2, Math.round(video.videoWidth * scale));
         const h = Math.max(2, Math.round(video.videoHeight * scale));
@@ -693,7 +726,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
         if (!ctx) return;
         ctx.drawImage(video, 0, 0, w, h);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
         if (dataUrl.length <= 390_000) {
           sendWs({ type: 'frame', dataUrl, w, h });
         }
@@ -796,6 +829,7 @@ export function useCompanionPair(options: UseCompanionPairOptions) {
     mode,
     remoteStream,
     rtcState,
+    usingRelayFallback,
     pairError,
     remotePhoneStatus,
     startPairing,

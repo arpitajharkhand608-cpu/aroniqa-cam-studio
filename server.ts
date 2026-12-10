@@ -10,7 +10,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-type CompanionMode = 'remote' | 'dual-pip' | 'dual-split';
+type CompanionMode = 'remote' | 'phone-cam' | 'dual-pip' | 'dual-split';
 
 interface PhoneStatusPayload {
   facing: 'user' | 'environment';
@@ -516,7 +516,7 @@ async function startServer() {
         phoneHttpLastSeen: 0,
         hostQueue: [],
         phoneQueue: [],
-        mode: 'remote',
+        mode: 'dual-pip',
         phoneStatus: {
           facing: 'environment',
           sensorLabel: '',
@@ -573,7 +573,12 @@ async function startServer() {
     const type = typeof msg.type === 'string' ? msg.type : '';
     if (type === 'cmd:mode' && senderRole === 'host') {
       const nextMode = msg.mode;
-      if (nextMode === 'remote' || nextMode === 'dual-pip' || nextMode === 'dual-split') {
+      if (
+        nextMode === 'remote' ||
+        nextMode === 'phone-cam' ||
+        nextMode === 'dual-pip' ||
+        nextMode === 'dual-split'
+      ) {
         room.mode = nextMode;
         broadcastRoomState(room);
       }
