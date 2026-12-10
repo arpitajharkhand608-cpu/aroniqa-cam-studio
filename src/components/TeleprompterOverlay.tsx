@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Crosshair,
   GripHorizontal,
   Maximize2,
@@ -29,31 +31,70 @@ interface TeleprompterOverlayProps {
 }
 
 const SPEED_PRESETS = [
-  { label: 'Slow', speed: 18 },
-  { label: 'Natural', speed: 28 },
-  { label: 'Steady', speed: 36 },
-  { label: 'Crisp', speed: 48 },
-  { label: 'Fast', speed: 64 },
+  { label: 'Slow', speed: 24 },
+  { label: 'Natural', speed: 34 },
+  { label: 'Steady', speed: 44 },
+  { label: 'Crisp', speed: 54 },
+  { label: 'Fast', speed: 66 },
 ] as const;
 
-function getSpeedFeelLabel(speed: number): string {
-  const approxWpm = Math.round(speed * 4.8);
-  if (speed <= 22) return `Slow · ${approxWpm} wpm`;
-  if (speed <= 32) return `Natural · ${approxWpm} wpm`;
-  if (speed <= 42) return `Steady · ${approxWpm} wpm`;
-  if (speed <= 56) return `Crisp · ${approxWpm} wpm`;
-  return `Fast · ${approxWpm} wpm`;
+function getApproxWpm(speed: number): number {
+  return Math.round(speed * 3.6);
 }
 
-const ScriptParagraphList = React.memo(({ paragraphs }: { paragraphs: string[] }) => (
-  <>
-    {paragraphs.map((para, idx) => (
-      <p key={idx} className="mb-2 last:mb-0">
-        {para}
-      </p>
-    ))}
-  </>
-));
+function getSpeedName(speed: number): string {
+  if (speed <= 28) return 'Slow';
+  if (speed <= 38) return 'Natural';
+  if (speed <= 48) return 'Steady';
+  if (speed <= 59) return 'Crisp';
+  return 'Fast';
+}
+
+function splitScriptToSentences(script: string): string[] {
+  const blocks = script
+    .replace(/\r\n/g, '\n')
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const sentences: string[] = [];
+  for (const block of blocks) {
+    // Break cleanly after Hindi danda (।), period, ?, ! while keeping short punctuation intact
+    const parts = block
+      .split(/(?<=[।.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length) {
+      sentences.push(...parts);
+    }
+  }
+  return sentences;
+}
+
+const ScriptSentenceList = React.memo(
+  ({
+    sentences,
+    setSentenceRef,
+    onJumpSentence,
+  }: {
+    sentences: string[];
+    setSentenceRef: (idx: number, el: HTMLParagraphElement | null) => void;
+    onJumpSentence: (idx: number) => void;
+  }) => (
+    <>
+      {sentences.map((sentence, idx) => (
+        <p
+          key={`${idx}-${sentence.slice(0, 16)}`}
+          ref={(el) => setSentenceRef(idx, el)}
+          onDoubleClick={() => onJumpSentence(idx)}
+          className="mb-2.5 last:mb-0"
+        >
+          {sentence}
+        </p>
+      ))}
+    </>
+  ),
+);
 
 export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
   settings,
@@ -72,20 +113,13 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
   const [voiceActiveUi, setVoiceActiveUi] = useState(true);
   const [holdPausedUi, setHoldPausedUi] = useState(false);
 
-  const paragraphs = useMemo(
-    () =>
-      settings.script
-        .replace(/\r\n/g, '\n')
-        .split(/\n+/)
-        .map((line) => line.trim())
-        .filter(Boolean),
-    [settings.script],
-  );
+  const sentences = useMemo(() => splitScriptToSentences(settings.script), [settings.script]);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLDivElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const sentenceElsRef = useRef<Array<HTMLParagraphElement | null>>([]);
 
   const offsetRef = useRef(0);
   const lastTimeRef = useRef(0);
@@ -106,7 +140,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
   const prevRecordingRef = useRef(recording);
 
   const isTripodMode = settings.lensLock && settings.distanceMode === 'tripod';
-  const effectiveFontSize = isTripodMode ? Math.max(settings.fontSize, 26) : settings.fontSize;
+  const effectiveFontSize = isTripodMode ? Math.max(settings.fontSize, 24) : settings.fontSize;
   const effectiveBgOpacity = isTripodMode ? Math.max(settings.bgOpacity, 0.84) : settings.bgOpacity;
   const effectiveFontSizeRef = useRef(effectiveFontSize);
   effectiveFontSizeRef.current = effectiveFontSize;
@@ -164,7 +198,39 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
     }
   };
 
-  // Update live voice activity timestamp whenever audioLevel crosses user's noise gate
+  const setSentenceRef = (idx: number, el: HTMLParagraphElement | null) => {
+    sentenceElsRef.current[idx] = el;
+  };
+
+  const jumpToSentence = (targetIdx: number) => {
+    const max = getMaxScroll();
+    const clampedIdx = Math.max(0, Math.min(sentences.length - 1, targetIdx));
+    const el = sentenceElsRef.current[clampedIdx];
+    const targetTop = el ? Math.max(0, Math.min(max, el.offsetTop - 4)) : 0;
+    lastTimeRef.current = 0;
+    applyTransform(targetTop);
+  };
+
+  const stepSentence = (delta: -1 | 1) => {
+    if (!sentences.length) return;
+    const cur = offsetRef.current;
+    const offsets = sentences.map((_, i) => sentenceElsRef.current[i]?.offsetTop ?? 0);
+    if (delta > 0) {
+      const nextIdx = offsets.findIndex((top) => top > cur + 10);
+      jumpToSentence(nextIdx >= 0 ? nextIdx : sentences.length - 1);
+    } else {
+      let prevIdx = 0;
+      for (let i = offsets.length - 1; i >= 0; i--) {
+        if (offsets[i] < cur - 10) {
+          prevIdx = i;
+          break;
+        }
+      }
+      jumpToSentence(prevIdx);
+    }
+  };
+
+  // Update live voice activity timestamp whenever audioLevel crosses noise gate
   useEffect(() => {
     if (audioLevel >= settings.voiceThreshold && !micMuted) {
       lastVoiceTsRef.current = performance.now();
@@ -195,11 +261,12 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
 
   // Reset scroll offset when script text changes
   useEffect(() => {
+    sentenceElsRef.current.length = sentences.length;
     lastTimeRef.current = 0;
     applyTransform(0);
-  }, [settings.script]);
+  }, [sentences.length, settings.script]);
 
-  // Laptop/Desktop Keyboard Shortcuts (Space: Play/Pause, Arrows: Speed, R: Restart, L: Lens Lock)
+  // Laptop/Desktop Keyboard Shortcuts
   useEffect(() => {
     if (!settings.enabled || modalsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -219,6 +286,12 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
       } else if (e.code === 'ArrowDown') {
         e.preventDefault();
         onChangeRef.current({ speed: Math.max(8, speedRef.current - 4) });
+      } else if (e.code === 'BracketLeft') {
+        e.preventDefault();
+        stepSentence(-1);
+      } else if (e.code === 'BracketRight') {
+        e.preventDefault();
+        stepSentence(1);
       } else if (e.code === 'KeyR') {
         lastTimeRef.current = 0;
         applyTransform(0);
@@ -228,7 +301,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalsOpen, settings.enabled, settings.lensLock, settings.playing]);
+  });
 
   useEffect(() => {
     if (!settings.enabled) return;
@@ -246,15 +319,12 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
       const dt = Math.min(0.25, (t - lastTimeRef.current) / 1000);
       lastTimeRef.current = t;
 
-      // Sample continuous ~45ms RMS ref directly (prevents mid-sentence stops during steady speech volume)
       const instantRms = liveAudioRmsRef ? liveAudioRmsRef.current : audioLevelRef.current;
       if (!micMutedRef.current && !bypassVoiceGateRef.current && instantRms >= voiceThresholdRef.current) {
         lastVoiceTsRef.current = t;
         hasSpokenInTakeRef.current = true;
       }
 
-      // Smart Voice-Gated Scroll during recording: holds at 0s until first spoken word,
-      // bridges brief natural syllable dips (<=220ms), and stops crisply on pauses (~500ms).
       let voiceGain = 1;
       const shouldGateByVoice =
         recordingRef.current &&
@@ -285,9 +355,8 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
 
       if (voiceGain <= 0) return;
 
-      // True WPM calibration: at 18pt (~4.4 words/line), 134 WPM ("Natural" speed=28) = ~12.3 px/s,
-      // scaled proportionally in Tripod mode so reading pace matches natural speech without running ahead.
-      const basePxPerSec = speedRef.current * 0.44;
+      // Balanced natural speech pace calibration for Hindi, Hinglish & English delivery
+      const basePxPerSec = speedRef.current * 0.36;
       const fontNormalizedSpeed = basePxPerSec * (effectiveFontSizeRef.current / 18);
       const next = offsetRef.current + fontNormalizedSpeed * voiceGain * dt;
 
@@ -330,7 +399,6 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
     }
   };
 
-  // Drag handle for Free-Box positioning when Lens Lock is off
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (settings.lensLock || (e.target as HTMLElement).closest('button')) return;
     const stage = stageRef.current;
@@ -365,7 +433,6 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
     dragRef.current.active = false;
   };
 
-  // Vertical touch/pointer scrub + Hold-to-Pause + Quick Tap to Play/Pause
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     clearTimeout(scrubRef.current.holdTimer);
@@ -436,6 +503,8 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
 
   const isLocked = settings.lensLock;
   const activeReadingDim = recording && settings.playing && !showSliders;
+  const approxWpm = getApproxWpm(settings.speed);
+  const speedLabel = getSpeedName(settings.speed);
 
   return (
     <div
@@ -447,7 +516,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
                 left: '50%',
                 top: '6px',
                 transform: 'translateX(-50%)',
-                width: 'min(94%, 390px)',
+                width: 'min(96%, 410px)',
                 maxWidth: 'calc(100% - 10px)',
                 backgroundColor: `rgba(5, 5, 8, ${effectiveBgOpacity})`,
               }
@@ -455,7 +524,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
                 left: '50%',
                 top: '6px',
                 transform: 'translateX(-50%)',
-                width: 'min(80%, 262px)',
+                width: 'min(94%, 352px)',
                 maxWidth: 'calc(100% - 12px)',
                 backgroundColor: `rgba(7, 7, 11, ${effectiveBgOpacity})`,
               }
@@ -463,7 +532,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
               left: pos ? `${pos.left}px` : '50%',
               top: pos ? `${pos.top}px` : '8%',
               transform: pos ? 'none' : 'translateX(-50%)',
-              width: 'min(90%, 326px)',
+              width: 'min(94%, 352px)',
               maxWidth: 'calc(100% - 12px)',
               backgroundColor: `rgba(7, 7, 11, ${effectiveBgOpacity})`,
             }
@@ -474,13 +543,13 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
           : 'border-white/15 shadow-2xl'
       }`}
     >
-      {/* Top Lens Alignment Indicator & Drag Header */}
+      {/* Clean Top Bar: Mode · Sentence State · Restart · Sliders · Edit · Hide */}
       <div
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className={`flex items-center gap-0.5 border-b border-white/10 bg-white/[0.04] px-2 py-1 transition-opacity ${
+        className={`flex items-center gap-1 border-b border-white/10 bg-white/[0.04] px-2.5 py-1.5 transition-opacity ${
           isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
         } ${activeReadingDim ? 'opacity-65 group-hover:opacity-100' : 'opacity-100'}`}
       >
@@ -489,18 +558,18 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
           onClick={cyclePromptMode}
           title={
             isTripodMode
-              ? 'Tripod Mode (Bold for 3–6ft distance) — tap to switch to Free Drag'
+              ? 'Tripod Mode (3–6ft distance) — tap for Free Drag'
               : isLocked
-                ? 'Close Mode (Laptop / Arm’s length) — tap to switch to Tripod Distance Mode'
-                : 'Free Drag — tap to lock near Camera Lens'
+                ? 'Close Mode (near lens) — tap for Tripod Mode'
+                : 'Free Drag — tap to lock near Lens'
           }
           aria-label="Switch Teleprompter Mode"
-          className={`flex h-7 items-center gap-1 rounded-lg px-1.5 text-[10px] font-bold transition-colors whitespace-nowrap ${
+          className={`flex h-7 items-center gap-1 rounded-lg px-2 text-[10px] font-bold transition-colors whitespace-nowrap ${
             isTripodMode
               ? 'bg-[#c8ff2e] text-black'
               : isLocked
                 ? 'bg-[#c8ff2e]/18 text-[#c8ff2e]'
-                : 'bg-white/10 text-white/75 hover:text-white'
+                : 'bg-white/10 text-white/80 hover:text-white'
           }`}
         >
           {isTripodMode ? (
@@ -510,30 +579,21 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
           ) : (
             <Move className="h-3 w-3" />
           )}
-          <span>{isTripodMode ? 'Tripod' : isLocked ? 'Close' : 'Free'}</span>
+          <span>{isTripodMode ? 'Tripod' : isLocked ? 'Lens' : 'Free'}</span>
         </button>
 
-        {!isLocked && <GripHorizontal className="ml-0.5 h-3.5 w-3.5 shrink-0 text-white/40" />}
+        {!isLocked && <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-white/40" />}
 
         {recording && settings.playing && (
           <span
-            className={`ml-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+            className={`ml-0.5 rounded-md px-1.5 py-0.5 font-mono-num text-[10px] font-bold ${
               holdPausedUi
                 ? 'bg-amber-400/20 text-amber-300'
                 : settings.voiceSync && !voiceActiveUi && !bypassVoiceGate && !micMuted
-                  ? 'bg-white/10 text-white/65'
-                  : 'bg-[#c8ff2e]/18 text-[#c8ff2e]'
+                  ? 'bg-white/10 text-white/70'
+                  : 'bg-[#c8ff2e]/15 text-[#c8ff2e]'
             }`}
           >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                holdPausedUi
-                  ? 'bg-amber-400'
-                  : settings.voiceSync && !voiceActiveUi && !bypassVoiceGate && !micMuted
-                    ? 'bg-white/45'
-                    : 'bg-[#c8ff2e] animate-pulse'
-              }`}
-            />
             {holdPausedUi
               ? 'Hold'
               : settings.voiceSync && !voiceActiveUi && !bypassVoiceGate && !micMuted
@@ -582,7 +642,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
         </button>
       </div>
 
-      {/* Narrow Eye-Line Focused Script Window */}
+      {/* Wide Padded Eye-Line Transcript Frame (zero corner clipping) */}
       <div
         ref={viewportRef}
         onPointerDown={handleViewportPointerDown}
@@ -590,23 +650,23 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
         onPointerUp={handleViewportPointerUp}
         onPointerCancel={handleViewportPointerUp}
         onWheel={handleViewportWheel}
-        title="Tap: Play/Pause · Hold: Pause while speaking · Drag: Scrub"
-        className={`relative cursor-pointer overflow-hidden px-3 py-1.5 select-none ${
+        title="Tap: Play/Pause · Hold: Pause · Drag: Scrub · Double-tap sentence: Jump"
+        className={`relative cursor-pointer overflow-hidden px-4 pt-2 pb-2 select-none ${
           isTripodMode
-            ? 'h-[112px] sm:h-[128px]'
+            ? 'h-[124px] sm:h-[142px]'
             : isLocked
-              ? 'h-[76px] sm:h-[88px]'
-              : 'h-28 max-h-[24vh] sm:h-32'
+              ? 'h-[94px] sm:h-[108px]'
+              : 'h-28 max-h-[26vh] sm:h-32'
         }`}
         style={{
-          maskImage: 'linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%)',
-          WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%)',
+          maskImage: 'linear-gradient(to bottom, #000 0%, #000 76%, transparent 100%)',
+          WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 76%, transparent 100%)',
         }}
       >
-        {/* Top Camera-Adjacent Reading Band */}
+        {/* Clean Subtle Focal Reading Band near Top Camera Lens */}
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute right-1.5 left-1.5 top-1 rounded-lg border-l-2 border-[#c8ff2e]/90 bg-white/[0.07] ${
+          className={`pointer-events-none absolute right-2 left-2 top-1.5 rounded-lg border-y border-[#c8ff2e]/25 bg-white/[0.06] ${
             isTripodMode ? 'h-9' : 'h-7'
           }`}
         />
@@ -614,7 +674,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
           ref={textRef}
           style={{
             fontSize: `${effectiveFontSize}px`,
-            lineHeight: isTripodMode ? 1.24 : 1.28,
+            lineHeight: isTripodMode ? 1.28 : 1.32,
           }}
           className={`relative pb-24 text-white will-change-transform ${
             isTripodMode
@@ -624,20 +684,24 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
                 : 'text-left font-medium'
           }`}
         >
-          <ScriptParagraphList paragraphs={paragraphs} />
+          <ScriptSentenceList
+            sentences={sentences}
+            setSentenceRef={setSentenceRef}
+            onJumpSentence={jumpToSentence}
+          />
         </div>
 
-        {/* Hairline Scroll Progress Line */}
+        {/* Hairline Scroll Progress */}
         <div className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] overflow-hidden rounded-full bg-white/10">
           <div
             ref={progressBarRef}
             style={{ transform: 'scaleX(0)' }}
-            className="h-full w-full origin-left bg-[#c8ff2e]/80 transition-transform duration-75"
+            className="h-full w-full origin-left bg-[#c8ff2e]/85 transition-transform duration-75"
           />
         </div>
       </div>
 
-      {/* Compact Control Dock */}
+      {/* Non-Truncating Control Dock: Play · Sync · Sentence Prev/Next · Speed (- / WPM / +) */}
       <div
         className={`flex flex-col border-t border-white/10 px-2 py-1.5 transition-opacity ${
           activeReadingDim ? 'opacity-65 group-hover:opacity-100' : 'opacity-100'
@@ -661,7 +725,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
             onClick={() => onChange({ voiceSync: !settings.voiceSync })}
             title="Voice-Gated Scroll: moves while speaking, auto-pauses when silent"
             aria-label="Toggle Voice Sync"
-            className={`flex h-7 shrink-0 items-center gap-1 rounded-lg border px-1.5 text-[10px] font-bold transition-colors ${
+            className={`flex h-7 shrink-0 items-center gap-1 rounded-lg border px-1.5 text-[10px] font-bold transition-colors whitespace-nowrap ${
               settings.voiceSync
                 ? 'border-[#c8ff2e]/60 bg-[#c8ff2e]/15 text-[#c8ff2e]'
                 : 'border-white/12 bg-black/35 text-white/60 hover:text-white'
@@ -670,6 +734,27 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
             <Mic className="h-3 w-3" />
             <span>Sync</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => stepSentence(-1)}
+            aria-label="Previous sentence"
+            title="Previous sentence ([)"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-black/35 text-white/80 hover:bg-white/15 active:scale-95"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => stepSentence(1)}
+            aria-label="Next sentence"
+            title="Next sentence (])"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-black/35 text-white/80 hover:bg-white/15 active:scale-95"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+
+          <div className="flex-1" />
 
           <button
             type="button"
@@ -684,9 +769,10 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
           <button
             type="button"
             onClick={() => setShowSliders((v) => !v)}
-            className="flex h-7 min-w-0 flex-1 items-center justify-center rounded-lg bg-white/[0.06] px-1.5 text-[10px] font-medium text-white/85 hover:bg-white/10"
+            title={`${speedLabel} · ${approxWpm} words/min`}
+            className="flex h-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] px-2 font-mono-num text-[10px] font-bold text-white/90 hover:bg-white/15 tabular-nums whitespace-nowrap"
           >
-            <span className="truncate font-mono-num">{getSpeedFeelLabel(settings.speed)}</span>
+            {approxWpm}w
           </button>
 
           <button
@@ -714,7 +800,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
                   isLocked && !isTripodMode ? 'bg-[#c8ff2e] text-black' : 'text-white/70 hover:text-white'
                 }`}
               >
-                Close (Desk)
+                Lens (Close)
               </button>
               <button
                 type="button"
@@ -741,7 +827,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
 
             <div className="grid grid-cols-5 gap-1">
               {SPEED_PRESETS.map((preset) => {
-                const active = Math.abs(settings.speed - preset.speed) <= 3;
+                const active = Math.abs(settings.speed - preset.speed) <= 4;
                 return (
                   <button
                     key={preset.label}
@@ -762,8 +848,8 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
             <div className="grid grid-cols-3 gap-2">
               <label className="flex flex-col gap-1 text-[10px] text-white/75">
                 <span className="flex justify-between font-mono-num">
-                  <span>Pace</span>
-                  <span>{Math.round(settings.speed * 4.8)}w</span>
+                  <span>{speedLabel}</span>
+                  <span>{approxWpm}w</span>
                 </span>
                 <input
                   type="range"
@@ -781,7 +867,7 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
                 </span>
                 <input
                   type="range"
-                  min={isTripodMode ? 26 : 14}
+                  min={isTripodMode ? 24 : 14}
                   max={36}
                   value={effectiveFontSize}
                   onChange={(e) => onChange({ fontSize: Number(e.target.value) })}
@@ -856,8 +942,8 @@ export const TeleprompterOverlay: React.FC<TeleprompterOverlayProps> = ({
 
             <p className="text-[10px] leading-tight text-white/45">
               {isTripodMode
-                ? 'Tripod Mode: High-contrast large bold text for 3–6ft distance + Voice Sync.'
-                : 'Close Mode: Narrow eye-line strip near lens · Hold text to pause · Space/Arrows on laptop.'}
+                ? 'Tripod Mode: Bold distance text + Voice Sync · ↑/↓ arrows jump sentences.'
+                : 'Lens Mode: Top-aligned near camera · ↑/↓ jump sentences · Hold text to pause.'}
             </p>
           </div>
         )}

@@ -301,10 +301,6 @@ function wrapCaptionLines(
     } else {
       if (current) lines.push(current);
       current = word;
-      if (lines.length === maxLines - 1) {
-        // Append remaining words or trim cleanly from front if too long
-        break;
-      }
     }
   }
   if (current) lines.push(current);

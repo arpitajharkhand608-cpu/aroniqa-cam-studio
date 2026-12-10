@@ -111,7 +111,7 @@ const DEFAULT_PREFS: SavedPreferences = {
     distanceMode: 'close',
     voiceSync: true,
     voiceThreshold: 0.055,
-    speed: 28,
+    speed: 34,
     fontSize: 18,
     bgOpacity: 0.62,
     script:
@@ -866,8 +866,8 @@ export default function App() {
         {/* Top Bar (Compact <= 56px, fits >= 320px with zero overflow) */}
         <header className="pt-safe relative z-30 flex items-center justify-between gap-1 px-2 pb-1.5 sm:gap-2 sm:px-4 sm:pb-2 lg:px-6">
           <div className="flex items-center shrink-0">
-            <span className="font-display text-[11px] font-extrabold tracking-[0.08em] text-white whitespace-nowrap sm:text-sm sm:tracking-[0.18em]">
-              ARONIQA CAM
+            <span className="font-display text-[11px] font-extrabold tracking-[0.06em] text-white whitespace-nowrap sm:text-sm sm:tracking-[0.16em]">
+              ARONIQA<span className="hidden sm:inline"> CAM</span>
             </span>
           </div>
 
@@ -877,7 +877,7 @@ export default function App() {
               type="button"
               disabled={isEffectiveRecording}
               onClick={() => setShowFormatSheet(true)}
-              className="studio-blur flex h-8 min-w-0 items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 text-[10px] font-semibold text-white backdrop-blur-md transition-colors hover:border-white/30 disabled:opacity-90 whitespace-nowrap sm:h-10 sm:gap-2 sm:px-3.5 sm:text-xs"
+              className="studio-blur flex h-8 min-w-0 shrink items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 text-[10px] font-semibold text-white backdrop-blur-md transition-colors hover:border-white/30 disabled:opacity-90 whitespace-nowrap sm:h-10 sm:gap-2 sm:px-3.5 sm:text-xs"
             >
               {isEffectiveRecording ? (
                 <>
@@ -906,8 +906,8 @@ export default function App() {
                         ? '720p'
                         : '1080p'}
                   </span>
-                  <span className="text-white/35">·</span>
-                  <span className="font-mono-num">{studio.exportSpec.fps}fps</span>
+                  <span className="hidden text-white/35 sm:inline">·</span>
+                  <span className="hidden font-mono-num sm:inline">{studio.exportSpec.fps}fps</span>
                 </>
               )}
             </button>
@@ -1232,15 +1232,15 @@ export default function App() {
               {showIgSafe && (
                 <div aria-hidden="true" className="pointer-events-none absolute inset-0">
                   {/* Right-side Reels icons column */}
-                  <div className="absolute right-2 bottom-20 flex flex-col items-center gap-3 rounded-xl border border-dashed border-[#c8ff2e]/40 bg-black/20 px-1.5 py-3">
-                    <span className="h-4 w-4 rounded-full border border-[#c8ff2e]/55" />
-                    <span className="h-4 w-4 rounded-full border border-[#c8ff2e]/55" />
-                    <span className="h-4 w-4 rounded-full border border-[#c8ff2e]/55" />
+                  <div className="absolute right-2 bottom-16 flex flex-col items-center gap-2.5 rounded-xl border border-dashed border-[#c8ff2e]/40 bg-black/20 px-1.5 py-2.5">
+                    <span className="h-3.5 w-3.5 rounded-full border border-[#c8ff2e]/55" />
+                    <span className="h-3.5 w-3.5 rounded-full border border-[#c8ff2e]/55" />
+                    <span className="h-3.5 w-3.5 rounded-full border border-[#c8ff2e]/55" />
                   </div>
                   {/* Bottom caption & audio safe area */}
-                  <div className="absolute right-14 bottom-3 left-3 rounded-xl border border-dashed border-[#c8ff2e]/40 bg-black/25 px-3 py-2">
-                    <span className="text-[10px] font-medium text-[#c8ff2e]/85">
-                      IG caption area — keep text & face above
+                  <div className="absolute right-12 bottom-2.5 left-2.5 rounded-xl border border-dashed border-[#c8ff2e]/40 bg-black/30 px-2.5 py-1.5">
+                    <span className="block truncate text-[10px] font-medium text-[#c8ff2e]/90">
+                      Reels caption zone — keep face above
                     </span>
                   </div>
                 </div>
@@ -2064,6 +2064,7 @@ export default function App() {
             clip={activeClip?.clip || null}
             allowDelete={!!activeClip?.fromGallery}
             defaultLanguage={prefs.subtitles.language}
+            defaultStyle={prefs.subtitles.style}
             onSubtitlesUpdated={handleClipSubtitlesUpdated}
             onClose={() => {
               setActiveClip(null);
