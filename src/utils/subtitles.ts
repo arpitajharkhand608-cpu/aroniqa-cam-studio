@@ -1,5 +1,9 @@
 import type { SubtitleAppearance, SubtitleCue, SubtitleStyle } from '../types/studio';
-import { resolveSubtitleVisuals, splitCaptionHighlight } from './subtitleThemes';
+import {
+  getWeightedActiveWordIndex,
+  resolveSubtitleVisuals,
+  splitCaptionHighlight,
+} from './subtitleThemes';
 
 function pad2(n: number): string {
   return String(Math.floor(n)).padStart(2, '0');
@@ -385,6 +389,7 @@ export function drawSubtitleOverlay(
   height: number,
   rawText: string,
   appearanceOrStyle: SubtitleStyle | SubtitleAppearance,
+  cueProgress?: number,
 ) {
   const clean = rawText.trim();
   if (!clean) return;
@@ -450,39 +455,125 @@ export function drawSubtitleOverlay(
 
   if (visuals.bgType === 'none') {
     ctx.shadowColor = visuals.glowColor || 'rgba(0, 0, 0, 0.9)';
-    ctx.shadowBlur = visuals.glowColor && visuals.glowColor.startsWith('#')
-      ? Math.round(fontSize * 0.38)
-      : Math.round(fontSize * 0.28);
+    ctx.shadowBlur =
+      visuals.glowColor && visuals.glowColor.startsWith('#')
+        ? Math.round(fontSize * 0.38)
+        : Math.round(fontSize * 0.28);
     ctx.shadowOffsetY = Math.round(fontSize * 0.08);
   }
 
   const hasTwoTone = visuals.highlightColor.toLowerCase() !== visuals.textColor.toLowerCase();
+  const lineWordsList = lines.map((l) => l.trim().split(/\s+/).filter(Boolean));
+  const allDisplayedWords = lineWordsList.flat();
+  const liveWordIdx =
+    cueProgress !== undefined && Number.isFinite(cueProgress) && allDisplayedWords.length >= 2
+      ? getWeightedActiveWordIndex(allDisplayedWords, cueProgress)
+      : -1;
+
+  let wordCursor = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const y = boxY + padY + lineHeight * (i + 0.5);
-    const isLastLine = i === lines.length - 1;
-    const parts = hasTwoTone && isLastLine ? splitCaptionHighlight(lines[i]) : null;
+    const lWords = lineWordsList[i];
+    const lineHasLiveWord =
+      liveWordIdx >= 0 && liveWordIdx >= wordCursor && liveWordIdx < wordCursor + lWords.length;
 
-    if (parts && parts.lead && parts.accent) {
-      const leadText = `${parts.lead} `;
-      const leadW = ctx.measureText(leadText).width;
-      const accentW = ctx.measureText(parts.accent).width;
-      const totalW = leadW + accentW;
+    if (lineHasLiveWord) {
+      const localIdx = liveWordIdx - wordCursor;
+      const beforeStr = localIdx > 0 ? `${lWords.slice(0, localIdx).join(' ')} ` : '';
+      const activeStr = lWords[localIdx];
+      const afterStr = localIdx < lWords.length - 1 ? ` ${lWords.slice(localIdx + 1).join(' ')}` : '';
+
+      const beforeW = beforeStr ? ctx.measureText(beforeStr).width : 0;
+      const activeW = ctx.measureText(activeStr).width;
+      const afterW = afterStr ? ctx.measureText(afterStr).width : 0;
+      const totalW = beforeW + activeW + afterW;
       const scale = totalW > maxTextWidth ? maxTextWidth / totalW : 1;
       const startX = width / 2 - (totalW * scale) / 2;
+      const activeX = startX + beforeW * scale;
+      const afterX = activeX + activeW * scale;
 
       ctx.textAlign = 'left';
+
+      if (!hasTwoTone && visuals.bgType !== 'none') {
+        const badgePad = Math.round(fontSize * 0.14);
+        ctx.save();
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = visuals.textColor === '#070709' ? '#070709' : 'rgba(7, 7, 11, 0.72)';
+        drawRoundedRectPath(
+          ctx,
+          activeX - badgePad,
+          y - lineHeight * 0.44,
+          activeW * scale + badgePad * 2,
+          lineHeight * 0.88,
+          Math.round(fontSize * 0.24),
+        );
+        ctx.fill();
+        ctx.restore();
+      }
+
       if (visuals.strokeColor) {
         ctx.strokeStyle = visuals.strokeColor;
         ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.18));
         ctx.lineJoin = 'round';
-        ctx.strokeText(leadText, startX, y, Math.max(20, leadW * scale));
-        ctx.strokeText(parts.accent, startX + leadW * scale, y, Math.max(20, accentW * scale));
+        if (beforeStr) ctx.strokeText(beforeStr, startX, y, Math.max(20, beforeW * scale));
+        ctx.strokeText(activeStr, activeX, y, Math.max(20, activeW * scale));
+        if (afterStr) ctx.strokeText(afterStr, afterX, y, Math.max(20, afterW * scale));
       }
-      ctx.fillStyle = visuals.textColor;
-      ctx.fillText(leadText, startX, y, Math.max(20, leadW * scale));
-      ctx.fillStyle = visuals.highlightColor;
-      ctx.fillText(parts.accent, startX + leadW * scale, y, Math.max(20, accentW * scale));
+
+      if (beforeStr) {
+        ctx.fillStyle = visuals.textColor;
+        ctx.fillText(beforeStr, startX, y, Math.max(20, beforeW * scale));
+      }
+
+      ctx.fillStyle = hasTwoTone
+        ? visuals.highlightColor
+        : visuals.bgType !== 'none'
+          ? visuals.textColor === '#070709'
+            ? visuals.bgStart
+            : '#FFE600'
+          : '#FFE600';
+      ctx.fillText(activeStr, activeX, y, Math.max(20, activeW * scale));
+
+      if (afterStr) {
+        ctx.fillStyle = visuals.textColor;
+        ctx.fillText(afterStr, afterX, y, Math.max(20, afterW * scale));
+      }
+    } else if (liveWordIdx < 0) {
+      const isLastLine = i === lines.length - 1;
+      const parts = hasTwoTone && isLastLine ? splitCaptionHighlight(lines[i]) : null;
+
+      if (parts && parts.lead && parts.accent) {
+        const leadText = `${parts.lead} `;
+        const leadW = ctx.measureText(leadText).width;
+        const accentW = ctx.measureText(parts.accent).width;
+        const totalW = leadW + accentW;
+        const scale = totalW > maxTextWidth ? maxTextWidth / totalW : 1;
+        const startX = width / 2 - (totalW * scale) / 2;
+
+        ctx.textAlign = 'left';
+        if (visuals.strokeColor) {
+          ctx.strokeStyle = visuals.strokeColor;
+          ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.18));
+          ctx.lineJoin = 'round';
+          ctx.strokeText(leadText, startX, y, Math.max(20, leadW * scale));
+          ctx.strokeText(parts.accent, startX + leadW * scale, y, Math.max(20, accentW * scale));
+        }
+        ctx.fillStyle = visuals.textColor;
+        ctx.fillText(leadText, startX, y, Math.max(20, leadW * scale));
+        ctx.fillStyle = visuals.highlightColor;
+        ctx.fillText(parts.accent, startX + leadW * scale, y, Math.max(20, accentW * scale));
+      } else {
+        ctx.textAlign = 'center';
+        if (visuals.strokeColor) {
+          ctx.strokeStyle = visuals.strokeColor;
+          ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.18));
+          ctx.lineJoin = 'round';
+          ctx.strokeText(lines[i], width / 2, y, maxTextWidth);
+        }
+        ctx.fillStyle = hasTwoTone && isLastLine ? visuals.highlightColor : visuals.textColor;
+        ctx.fillText(lines[i], width / 2, y, maxTextWidth);
+      }
     } else {
       ctx.textAlign = 'center';
       if (visuals.strokeColor) {
@@ -491,9 +582,11 @@ export function drawSubtitleOverlay(
         ctx.lineJoin = 'round';
         ctx.strokeText(lines[i], width / 2, y, maxTextWidth);
       }
-      ctx.fillStyle = hasTwoTone && isLastLine ? visuals.highlightColor : visuals.textColor;
+      ctx.fillStyle = visuals.textColor;
       ctx.fillText(lines[i], width / 2, y, maxTextWidth);
     }
+
+    wordCursor += lWords.length;
   }
 
   ctx.restore();

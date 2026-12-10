@@ -352,6 +352,24 @@ export function getAutoNextTrendingPreset(currentStyle: SubtitleStyle): Subtitle
 }
 
 /**
+ * Returns the index of the currently spoken word inside a cue using character-length weighting
+ * so longer words naturally hold the highlight longer than tiny filler words.
+ */
+export function getWeightedActiveWordIndex(words: string[], cueProgress: number): number {
+  if (words.length <= 1) return words.length === 1 ? 0 : -1;
+  const p = Math.max(0, Math.min(0.9999, cueProgress));
+  const weights = words.map((w) => Math.max(2.5, w.length + 1.5));
+  const total = weights.reduce((sum, w) => sum + w, 0);
+  const target = p * total;
+  let acc = 0;
+  for (let i = 0; i < weights.length; i++) {
+    acc += weights[i];
+    if (target < acc) return i;
+  }
+  return words.length - 1;
+}
+
+/**
  * Splits a caption string into base + punchy trailing emphasis words for two-tone Reels styling.
  */
 export function splitCaptionHighlight(text: string): { lead: string; accent: string } {
@@ -361,6 +379,28 @@ export function splitCaptionHighlight(text: string): { lead: string; accent: str
   return {
     lead: words.slice(0, words.length - take).join(' '),
     accent: words.slice(words.length - take).join(' '),
+  };
+}
+
+export function splitCaptionForLiveWord(
+  text: string,
+  cueProgress?: number,
+): { before: string; active: string; after: string } {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return { before: '', active: '', after: '' };
+  if (cueProgress !== undefined && Number.isFinite(cueProgress) && words.length >= 2) {
+    const idx = getWeightedActiveWordIndex(words, cueProgress);
+    return {
+      before: words.slice(0, idx).join(' '),
+      active: words[idx] || '',
+      after: words.slice(idx + 1).join(' '),
+    };
+  }
+  const tail = splitCaptionHighlight(text);
+  return {
+    before: tail.lead,
+    active: tail.accent,
+    after: '',
   };
 }
 

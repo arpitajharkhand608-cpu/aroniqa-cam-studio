@@ -7,7 +7,10 @@ import {
   Download,
   FileVideo,
   Loader2,
+  Minus,
   Palette,
+  Pencil,
+  Plus,
   Share2,
   Sparkles,
   Trash2,
@@ -33,7 +36,7 @@ import {
   buildDomPreviewStyle,
   getAutoNextTrendingPreset,
   resolveSubtitleVisuals,
-  splitCaptionHighlight,
+  splitCaptionForLiveWord,
   SUBTITLE_COLOR_SWATCHES,
   SUBTITLE_FONTS,
   SUBTITLE_PRESETS,
@@ -80,7 +83,9 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   const [verifiedDuration, setVerifiedDuration] = useState<number | null>(null);
   const [cues, setCues] = useState<SubtitleCue[]>([]);
   const [showPreviewCaptions, setShowPreviewCaptions] = useState(true);
-  const [activeCueText, setActiveCueText] = useState('');
+  const [activeCue, setActiveCue] = useState<{ text: string; progress: number } | null>(null);
+  const [syncOffsetSec, setSyncOffsetSec] = useState(0);
+  const [showCueEditor, setShowCueEditor] = useState(false);
   const [captionLang, setCaptionLang] = useState<SubtitleLanguage>(defaultLanguage);
   const [captionStyle, setCaptionStyle] = useState<SubtitleStyle>(defaultStyle);
   const [captionFont, setCaptionFont] = useState<SubtitleFont>(defaultFont);
@@ -131,7 +136,9 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setVerifiedDuration(null);
     setCues(clip?.subtitles || []);
     setShowPreviewCaptions(true);
-    setActiveCueText('');
+    setActiveCue(null);
+    setSyncOffsetSec(0);
+    setShowCueEditor(false);
     setCaptionLang(defaultLanguage);
     setCaptionStyle(defaultStyle);
     setCaptionFont(defaultFont);
@@ -214,12 +221,21 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     [resolvedVisuals],
   );
 
+  const effectiveCues = useMemo(() => {
+    if (!cues.length) return [];
+    if (Math.abs(syncOffsetSec) < 0.01) return cues;
+    return cues.map((c) => {
+      const startSec = Math.max(0, Number((c.startSec + syncOffsetSec).toFixed(3)));
+      const endSec = Math.max(startSec + 0.25, Number((c.endSec + syncOffsetSec).toFixed(3)));
+      return { ...c, startSec, endSec };
+    });
+  }, [cues, syncOffsetSec]);
+
   const cuesCacheKey = useMemo(() => {
-    if (!clip || !cues.length) return '';
-    const first = cues[0]?.text || '';
-    const last = cues[cues.length - 1]?.text || '';
-    return `${clip.id}:${captionStyle}:${captionFont}:${captionColor}:${cues.length}:${first}:${last}`;
-  }, [captionColor, captionFont, captionStyle, clip, cues]);
+    if (!clip || !effectiveCues.length) return '';
+    const joined = effectiveCues.map((c) => `${c.startSec}-${c.endSec}:${c.text}`).join('|');
+    return `${clip.id}:${captionStyle}:${captionFont}:${captionColor}:${joined}`;
+  }, [captionColor, captionFont, captionStyle, clip, effectiveCues]);
 
   const hasCachedCaptioned = Boolean(captionedClip && captionedCacheKey === cuesCacheKey);
   const activeStyleLabel =
@@ -279,7 +295,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   };
 
   const ensureCaptionedClip = async (): Promise<RecordedClip | null> => {
-    if (!cues.length) {
+    if (!effectiveCues.length) {
       onToast('Pehle AI Captions (.srt) generate karein');
       return null;
     }
@@ -298,7 +314,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     try {
       const rendered = await exportVideoWithCaptions({
         clip,
-        cues,
+        cues: effectiveCues,
         appearance: currentAppearance,
         signal: controller.signal,
         onProgress: (pct, cur, total) => setExportProgress({ pct, cur, total }),
@@ -389,44 +405,54 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     onClose();
   };
 
-  const syncCueAtTime = (sec: number) => {
-    if (!cues.length) {
-      setActiveCueText((prev) => (prev ? '' : prev));
-      return;
-    }
-    let next = '';
-    for (let i = cues.length - 1; i >= 0; i--) {
-      const c = cues[i];
+  const lookupActiveCue = (list: SubtitleCue[], sec: number): { text: string; progress: number } | null => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const c = list[i];
       if (sec >= c.startSec && sec <= c.endSec) {
-        next = c.text;
-        break;
+        const span = Math.max(0.15, c.endSec - c.startSec);
+        const progress = Math.max(0, Math.min(1, (sec - c.startSec) / span));
+        return { text: c.text, progress };
       }
     }
-    setActiveCueText((prev) => (prev === next ? prev : next));
+    return null;
+  };
+
+  const syncCueAtTime = (sec: number) => {
+    if (!effectiveCues.length) {
+      setActiveCue((prev) => (prev ? null : prev));
+      return;
+    }
+    const next = lookupActiveCue(effectiveCues, sec);
+    setActiveCue((prev) => {
+      if (!next && !prev) return prev;
+      if (next && prev && prev.text === next.text && Math.abs(prev.progress - next.progress) < 0.015) {
+        return prev;
+      }
+      return next;
+    });
   };
 
   useEffect(() => {
-    if (!isPreviewPlaying || !videoUrl || !cues.length) return;
+    if (!isPreviewPlaying || !videoUrl || !effectiveCues.length) return;
     let rafId = 0;
     const step = () => {
       const vid = previewVideoRef.current;
       if (vid && !vid.paused && !vid.ended) {
         const sec = vid.currentTime || 0;
-        let next = '';
-        for (let i = cues.length - 1; i >= 0; i--) {
-          const c = cues[i];
-          if (sec >= c.startSec && sec <= c.endSec) {
-            next = c.text;
-            break;
+        const next = lookupActiveCue(effectiveCues, sec);
+        setActiveCue((prev) => {
+          if (!next && !prev) return prev;
+          if (next && prev && prev.text === next.text && Math.abs(prev.progress - next.progress) < 0.015) {
+            return prev;
           }
-        }
-        setActiveCueText((prev) => (prev === next ? prev : next));
+          return next;
+        });
         rafId = requestAnimationFrame(step);
       }
     };
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [cues, isPreviewPlaying, videoUrl]);
+  }, [effectiveCues, isPreviewPlaying, videoUrl]);
 
   const handleGenerateAiCaptions = async () => {
     if (isGeneratingCaptions || isExportingCaptioned) return;
@@ -486,11 +512,13 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
 
       setCaptionedClip(null);
       setCaptionedCacheKey('');
+      setSyncOffsetSec(0);
       setCues(numbered);
       setShowPreviewCaptions(true);
       onSubtitlesUpdated?.(clip.id, numbered);
       if (previewVideoRef.current) {
-        syncCueAtTime(previewVideoRef.current.currentTime || 0);
+        const cur = previewVideoRef.current.currentTime || 0;
+        setActiveCue(lookupActiveCue(numbered, cur));
       }
       onToast(`Generated ${numbered.length} caption lines — ready for .SRT & Video Export`);
     } catch (err: unknown) {
@@ -503,9 +531,37 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     }
   };
 
+  const handleCueTextEdit = (cueId: number, nextText: string) => {
+    setCaptionedClip(null);
+    setCaptionedCacheKey('');
+    setCues((prev) => {
+      const updated = prev.map((c) => (c.id === cueId ? { ...c, text: nextText } : c));
+      onSubtitlesUpdated?.(clip.id, updated);
+      return updated;
+    });
+  };
+
+  const handleAdjustSyncOffset = (deltaSec: number) => {
+    setCaptionedClip(null);
+    setCaptionedCacheKey('');
+    setSyncOffsetSec((prev) => {
+      const next = Math.max(-1.5, Math.min(1.5, Number((prev + deltaSec).toFixed(1))));
+      if (previewVideoRef.current) {
+        const cur = previewVideoRef.current.currentTime || 0;
+        const shifted = cues.map((c) => {
+          const s = Math.max(0, Number((c.startSec + next).toFixed(3)));
+          const e = Math.max(s + 0.25, Number((c.endSec + next).toFixed(3)));
+          return { ...c, startSec: s, endSec: e };
+        });
+        setActiveCue(lookupActiveCue(shifted, cur));
+      }
+      return next;
+    });
+  };
+
   const handleDownloadSrt = () => {
-    if (!cues.length) return;
-    const srtContent = cuesToSrt(cues);
+    if (!effectiveCues.length) return;
+    const srtContent = cuesToSrt(effectiveCues);
     const srtBlob = new Blob([srtContent], { type: 'application/x-subrip;charset=utf-8' });
     const url = URL.createObjectURL(srtBlob);
     const a = document.createElement('a');
@@ -519,8 +575,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   };
 
   const handleCopyCaptions = async () => {
-    if (!cues.length) return;
-    const plain = cues.map((c) => c.text).join('\n');
+    if (!effectiveCues.length) return;
+    const plain = effectiveCues.map((c) => c.text).join('\n');
     try {
       await navigator.clipboard.writeText(plain);
       onToast('Captions text copied!');
@@ -638,16 +694,26 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                 className="max-h-[30vh] sm:max-h-[34vh] w-full bg-black object-contain"
               />
               {showPreviewCaptions &&
-                (activeCueText || (!isPreviewPlaying && (previewVideoRef.current?.currentTime || 0) < 0.25 && cues.length > 0 ? cues[0].text : '')) &&
+                (activeCue?.text ||
+                  (!isPreviewPlaying &&
+                  (previewVideoRef.current?.currentTime || 0) < 0.25 &&
+                  effectiveCues.length > 0
+                    ? effectiveCues[0].text
+                    : '')) &&
                 videoFrameBox &&
                 videoFrameBox.width > 0 && (() => {
-                  const previewRaw = activeCueText || (!isPreviewPlaying && (previewVideoRef.current?.currentTime || 0) < 0.25 && cues.length > 0 ? cues[0].text : '');
+                  const previewRaw =
+                    activeCue?.text ||
+                    (!isPreviewPlaying &&
+                    (previewVideoRef.current?.currentTime || 0) < 0.25 &&
+                    effectiveCues.length > 0
+                      ? effectiveCues[0].text
+                      : '');
                   const hasTwoTone =
                     resolvedVisuals.highlightColor.toLowerCase() !==
                     resolvedVisuals.textColor.toLowerCase();
-                  const parts = hasTwoTone
-                    ? splitCaptionHighlight(previewRaw)
-                    : { lead: previewRaw, accent: '' };
+                  const parts = splitCaptionForLiveWord(previewRaw, activeCue?.progress);
+                  const activeBgChip = !hasTwoTone && resolvedVisuals.bgType !== 'none';
                   return (
                     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                       <div
@@ -675,15 +741,34 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                               resolvedVisuals.bgType === 'none' ? 'px-1 py-0.5' : 'px-2 py-0.5 shadow-lg'
                             }`}
                           >
-                            {parts.lead}
-                            {parts.accent && (
-                              <>
-                                {parts.lead ? ' ' : ''}
-                                <span style={{ color: resolvedVisuals.highlightColor }}>
-                                  {parts.accent}
-                                </span>
-                              </>
+                            {parts.before && <>{parts.before} </>}
+                            {parts.active && (
+                              <span
+                                style={
+                                  activeBgChip
+                                    ? {
+                                        backgroundColor:
+                                          resolvedVisuals.textColor === '#070709'
+                                            ? '#070709'
+                                            : 'rgba(7, 7, 11, 0.72)',
+                                        color:
+                                          resolvedVisuals.textColor === '#070709'
+                                            ? resolvedVisuals.bgStart
+                                            : '#FFE600',
+                                        borderRadius: '4px',
+                                        padding: '0 3px',
+                                      }
+                                    : {
+                                        color: hasTwoTone
+                                          ? resolvedVisuals.highlightColor
+                                          : '#FFE600',
+                                      }
+                                }
+                              >
+                                {parts.active}
+                              </span>
                             )}
+                            {parts.after && <> {parts.after}</>}
                           </span>
                         </div>
                       </div>
@@ -810,6 +895,20 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                   >
                     CC
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCueEditor((v) => !v)}
+                    aria-label="Edit caption lines and sync timing"
+                    title="Edit text & timing"
+                    className={`flex h-10 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      showCueEditor
+                        ? 'border-white bg-white text-black'
+                        : 'border-white/15 bg-black/40 text-white/80 hover:bg-white/10'
+                    }`}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit</span>
+                  </button>
                 </>
               )}
             </div>
@@ -915,15 +1014,78 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                     />
                   </label>
                 </div>
+
+                {showCueEditor && (
+                  <div className="space-y-2 rounded-xl border border-white/10 bg-black/45 p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-white/75">
+                        Timing Sync ({syncOffsetSec > 0 ? `+${syncOffsetSec.toFixed(1)}s` : `${syncOffsetSec.toFixed(1)}s`})
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustSyncOffset(-0.1)}
+                          className="flex h-7 items-center gap-0.5 rounded-md border border-white/15 bg-white/10 px-2 text-[11px] font-semibold text-white hover:bg-white/15"
+                        >
+                          <Minus className="h-3 w-3" />
+                          0.1s
+                        </button>
+                        {Math.abs(syncOffsetSec) >= 0.05 && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdjustSyncOffset(-syncOffsetSec)}
+                            className="h-7 rounded-md border border-white/10 px-2 text-[10px] font-semibold text-white/65 hover:text-white"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustSyncOffset(0.1)}
+                          className="flex h-7 items-center gap-0.5 rounded-md border border-white/15 bg-white/10 px-2 text-[11px] font-semibold text-white hover:bg-white/15"
+                        >
+                          <Plus className="h-3 w-3" />
+                          0.1s
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+                      {effectiveCues.map((cue) => (
+                        <div key={cue.id} className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            title="Jump video to this caption"
+                            onClick={() => {
+                              if (previewVideoRef.current) {
+                                previewVideoRef.current.currentTime = cue.startSec + 0.02;
+                                syncCueAtTime(cue.startSec + 0.02);
+                              }
+                            }}
+                            className="shrink-0 rounded-md bg-white/10 px-1.5 py-1 font-mono-num text-[10px] text-[#c8ff2e] hover:bg-white/20"
+                          >
+                            {cue.startSec.toFixed(1)}s
+                          </button>
+                          <input
+                            type="text"
+                            value={cue.text}
+                            onChange={(e) => handleCueTextEdit(cue.id, e.target.value)}
+                            className="h-7 flex-1 rounded-md border border-white/12 bg-black/50 px-2 text-[11px] text-white outline-none focus:border-[#c8ff2e]"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             {captionError && (
               <p className="mt-2 text-[11px] leading-relaxed text-[#ff8aa0]">{captionError}</p>
             )}
-            {cues.length > 0 && !captionError && (
+            {effectiveCues.length > 0 && !captionError && (
               <p className="mt-2 text-[11px] text-white/60">
-                {cues.length} synced lines ready — preview with CC above or export burned-in MP4 below.
+                {effectiveCues.length} word-synced lines ready — tap Edit to fix any word or timing offset.
               </p>
             )}
           </div>

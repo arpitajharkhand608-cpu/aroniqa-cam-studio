@@ -13,14 +13,19 @@ export interface CaptionExportOptions {
   signal?: AbortSignal;
 }
 
-function findActiveCueText(cues: SubtitleCue[], sec: number): string {
+function findActiveCue(
+  cues: SubtitleCue[],
+  sec: number,
+): { text: string; progress: number } | null {
   for (let i = cues.length - 1; i >= 0; i--) {
     const c = cues[i];
     if (sec >= c.startSec && sec <= c.endSec) {
-      return c.text;
+      const span = Math.max(0.15, c.endSec - c.startSec);
+      const progress = Math.max(0, Math.min(1, (sec - c.startSec) / span));
+      return { text: c.text, progress };
     }
   }
-  return '';
+  return null;
 }
 
 function computeTargetDimensions(rawW: number, rawH: number): { width: number; height: number } {
@@ -242,9 +247,16 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
     const drawFrame = () => {
       if (stopped) return;
       ctx.drawImage(vid, 0, 0, width, height);
-      const cueText = findActiveCueText(cues, vid.currentTime || 0);
-      if (cueText) {
-        drawSubtitleOverlay(ctx, width, height, cueText, resolvedAppearance);
+      const activeCue = findActiveCue(cues, vid.currentTime || 0);
+      if (activeCue) {
+        drawSubtitleOverlay(
+          ctx,
+          width,
+          height,
+          activeCue.text,
+          resolvedAppearance,
+          activeCue.progress,
+        );
       }
     };
 
