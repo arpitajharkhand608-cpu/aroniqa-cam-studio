@@ -1,5 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Disc3, Loader2, Mic, Music, Sparkles, Square, Upload, Volume2, X } from 'lucide-react';
+import {
+  Disc3,
+  Loader2,
+  Mic,
+  Music,
+  Pause,
+  Play,
+  Sparkles,
+  Square,
+  Upload,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type { AudioMixTrack, VoiceoverTrack } from '../types/studio';
 import { formatDuration } from '../utils/hardwareTier';
 import {
@@ -21,6 +34,15 @@ interface AudioTrackMixerCardProps {
   onToast: (msg: string) => void;
 }
 
+const BGM_LIBRARY: Array<{ key: StudioBgmPreset; label: string; mood: string }> = [
+  { key: 'chill', label: 'Lo-Fi Chill', mood: 'Warm 4s–6s groove' },
+  { key: 'upbeat', label: 'Upbeat Reel', mood: 'Energetic pop beat' },
+  { key: 'aesthetic', label: 'Aesthetic Vlog', mood: 'Dreamy lifestyle pad' },
+  { key: 'hype', label: 'Hype Electronic', mood: 'Fast punchy bass' },
+  { key: 'acoustic', label: 'Acoustic Guitar', mood: 'Soft creator chords' },
+  { key: 'cinematic', label: 'Cinema Pad', mood: 'Deep story ambience' },
+];
+
 export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
   showOriginalSlider = false,
   originalVolume = 1,
@@ -35,6 +57,7 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
 }) => {
   const [openPicker, setOpenPicker] = useState<'none' | 'bgm' | 'vo'>('none');
   const [busyPreset, setBusyPreset] = useState<StudioBgmPreset | null>(null);
+  const [previewingPreset, setPreviewingPreset] = useState<StudioBgmPreset | null>(null);
   const [isRecordingVo, setIsRecordingVo] = useState(false);
   const [voRecSec, setVoRecSec] = useState(0);
 
@@ -44,8 +67,30 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
   const voStreamRef = useRef<MediaStream | null>(null);
   const voTimerRef = useRef<number>(0);
 
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlRef = useRef<string>('');
+  const presetCacheRef = useRef<Partial<Record<StudioBgmPreset, AudioMixTrack>>>({});
+
+  const stopBgmPreview = () => {
+    if (previewAudioRef.current) {
+      try {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.removeAttribute('src');
+      } catch {
+        // noop
+      }
+      previewAudioRef.current = null;
+    }
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = '';
+    }
+    setPreviewingPreset(null);
+  };
+
   useEffect(() => {
     return () => {
+      stopBgmPreview();
       clearInterval(voTimerRef.current);
       try {
         if (voRecorderRef.current && voRecorderRef.current.state !== 'inactive') {
@@ -59,10 +104,47 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
     };
   }, []);
 
+  const getOrBuildPresetTrack = async (preset: StudioBgmPreset): Promise<AudioMixTrack> => {
+    const cached = presetCacheRef.current[preset];
+    if (cached) {
+      return { ...cached, id: `bgm-${preset}-${Date.now()}` };
+    }
+    const generated = await createStudioBgmLoop(preset);
+    presetCacheRef.current[preset] = generated;
+    return generated;
+  };
+
+  const handleTogglePresetPreview = async (preset: StudioBgmPreset) => {
+    if (disabled || busyPreset) return;
+    if (previewingPreset === preset) {
+      stopBgmPreview();
+      return;
+    }
+    stopBgmPreview();
+    setBusyPreset(preset);
+    try {
+      const track = await getOrBuildPresetTrack(preset);
+      const url = URL.createObjectURL(track.blob);
+      previewUrlRef.current = url;
+      const audio = new Audio(url);
+      audio.loop = true;
+      audio.volume = 0.55;
+      previewAudioRef.current = audio;
+      setPreviewingPreset(preset);
+      await audio.play();
+    } catch {
+      stopBgmPreview();
+      onToast('Could not play BGM preview.');
+    } finally {
+      setBusyPreset(null);
+    }
+  };
+
   const handleBgmFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    stopBgmPreview();
     const durationSec = await probeAudioDuration(file);
     onChangeBgmTrack({
       id: `bgm-file-${Date.now()}`,
@@ -77,9 +159,10 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
 
   const handleApplyBgmPreset = async (preset: StudioBgmPreset) => {
     if (disabled || busyPreset) return;
+    stopBgmPreview();
     setBusyPreset(preset);
     try {
-      const track = await createStudioBgmLoop(preset);
+      const track = await getOrBuildPresetTrack(preset);
       onChangeBgmTrack(track);
       setOpenPicker('none');
       onToast(`${track.name} added`);
@@ -185,7 +268,8 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
     }
   };
 
-  const hasAnyExtra = Boolean(bgmTrack || voiceoverTrack);
+  const isOriginalMuted = originalVolume < 0.01;
+  const showSlidersSection = Boolean(bgmTrack || voiceoverTrack || (showOriginalSlider && originalVolume < 0.99));
 
   return (
     <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3 space-y-2.5">
@@ -210,11 +294,38 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
           <span className="text-xs font-semibold text-white">BGM &amp; Extra Voiceover</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {showOriginalSlider && onChangeOriginalVolume && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                const next = isOriginalMuted ? 1 : 0;
+                onChangeOriginalVolume(next);
+                onToast(next === 0 ? 'Original video audio muted' : 'Original video audio restored (100%)');
+              }}
+              className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                isOriginalMuted
+                  ? 'border-[#ff2d55]/60 bg-[#ff2d55]/15 text-[#ff8aa0]'
+                  : 'border-white/15 bg-black/40 text-white/80 hover:border-white/35'
+              }`}
+            >
+              {isOriginalMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+              <span>{isOriginalMuted ? 'Orig Muted' : 'Mute Orig'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={disabled || isRecordingVo}
-            onClick={() => setOpenPicker((p) => (p === 'bgm' ? 'none' : 'bgm'))}
+            onClick={() => {
+              if (openPicker === 'bgm') {
+                stopBgmPreview();
+                setOpenPicker('none');
+              } else {
+                setOpenPicker('bgm');
+              }
+            }}
             className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition-colors disabled:opacity-50 ${
               bgmTrack || openPicker === 'bgm'
                 ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
@@ -222,13 +333,16 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
             }`}
           >
             <Disc3 className="h-3 w-3" />
-            <span>{bgmTrack ? 'BGM ✓' : '+ Add BGM'}</span>
+            <span>{bgmTrack ? 'BGM ✓' : '+ BGM Library'}</span>
           </button>
 
           <button
             type="button"
             disabled={disabled}
-            onClick={() => setOpenPicker((p) => (p === 'vo' ? 'none' : 'vo'))}
+            onClick={() => {
+              stopBgmPreview();
+              setOpenPicker((p) => (p === 'vo' ? 'none' : 'vo'));
+            }}
             className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition-colors disabled:opacity-50 ${
               voiceoverTrack || openPicker === 'vo' || isRecordingVo
                 ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
@@ -236,21 +350,24 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
             }`}
           >
             <Mic className="h-3 w-3" />
-            <span>{voiceoverTrack ? 'Voiceover ✓' : '+ Extra Voiceover'}</span>
+            <span>{voiceoverTrack ? 'Voice ✓' : '+ Voiceover'}</span>
           </button>
         </div>
       </div>
 
-      {/* BGM Picker Drawer */}
+      {/* BGM Picker Drawer (6 Built-in Sample Moods with Preview + File Upload) */}
       {openPicker === 'bgm' && (
         <div className="space-y-2 rounded-xl border border-white/10 bg-black/45 p-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-white/75">
-              Choose Background Music (loops automatically)
+              Built-in BGM Sample Library (Preview &amp; Apply)
             </span>
             <button
               type="button"
-              onClick={() => setOpenPicker('none')}
+              onClick={() => {
+                stopBgmPreview();
+                setOpenPicker('none');
+              }}
               className="text-[10px] text-white/55 hover:text-white"
             >
               Close
@@ -267,29 +384,63 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
             <span>Upload Song / MP3 from Phone</span>
           </button>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { key: 'chill', label: 'Lo-Fi Chill' },
-                { key: 'upbeat', label: 'Upbeat Reel' },
-                { key: 'cinematic', label: 'Cinema Pad' },
-              ] as Array<{ key: StudioBgmPreset; label: string }>
-            ).map((preset) => (
-              <button
-                key={preset.key}
-                type="button"
-                disabled={disabled || Boolean(busyPreset)}
-                onClick={() => void handleApplyBgmPreset(preset.key)}
-                className="flex h-8 items-center justify-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2 text-[10px] font-semibold text-white/85 hover:border-[#c8ff2e]/60 hover:text-[#c8ff2e] disabled:opacity-50"
-              >
-                {busyPreset === preset.key ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Sparkles className="h-3 w-3 text-[#c8ff2e]" />
-                )}
-                <span className="truncate">{preset.label}</span>
-              </button>
-            ))}
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {BGM_LIBRARY.map((preset) => {
+              const isPlaying = previewingPreset === preset.key;
+              const isSelected = bgmTrack?.id.startsWith(`bgm-${preset.key}-`);
+              return (
+                <div
+                  key={preset.key}
+                  className={`flex items-center gap-1.5 rounded-lg border p-1 transition-colors ${
+                    isSelected
+                      ? 'border-[#c8ff2e] bg-[#c8ff2e]/12'
+                      : 'border-white/12 bg-white/[0.04]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={disabled || Boolean(busyPreset)}
+                    onClick={() => void handleTogglePresetPreview(preset.key)}
+                    aria-label={isPlaying ? `Stop ${preset.label} preview` : `Preview ${preset.label}`}
+                    title={isPlaying ? 'Stop preview' : 'Listen preview'}
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors ${
+                      isPlaying
+                        ? 'bg-[#c8ff2e] text-black'
+                        : 'bg-black/50 text-white/85 hover:bg-white/15'
+                    }`}
+                  >
+                    {busyPreset === preset.key ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : isPlaying ? (
+                      <Pause className="h-3.5 w-3.5" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={disabled || Boolean(busyPreset)}
+                    onClick={() => void handleApplyBgmPreset(preset.key)}
+                    className="flex min-w-0 flex-1 flex-col items-start px-1 py-0.5 text-left"
+                  >
+                    <span className={`truncate text-[11px] font-bold ${isSelected ? 'text-[#c8ff2e]' : 'text-white'}`}>
+                      {preset.label}
+                    </span>
+                    <span className="truncate text-[10px] text-white/50">{preset.mood}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={disabled || Boolean(busyPreset)}
+                    onClick={() => void handleApplyBgmPreset(preset.key)}
+                    className="shrink-0 rounded-md bg-white/10 px-2 py-1 text-[10px] font-bold text-white hover:bg-[#c8ff2e] hover:text-black"
+                  >
+                    {isSelected ? 'Used' : 'Use'}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -360,12 +511,12 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
       )}
 
       {/* Active Track Mixers */}
-      {hasAnyExtra && (
+      {showSlidersSection && (
         <div className="space-y-2 border-t border-white/10 pt-2">
           {showOriginalSlider && onChangeOriginalVolume && (
             <div className="flex items-center gap-2 text-[11px]">
               <Volume2 className="h-3.5 w-3.5 shrink-0 text-white/60" />
-              <span className="w-24 shrink-0 text-white/75">Original Audio</span>
+              <span className="w-20 shrink-0 text-white/75 sm:w-24">Original Audio</span>
               <input
                 type="range"
                 min={0}
@@ -374,9 +525,9 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
                 disabled={disabled}
                 value={Math.round(originalVolume * 100)}
                 onChange={(e) => onChangeOriginalVolume(Number(e.target.value) / 100)}
-                className="flex-1 accent-[#c8ff2e]"
+                className="min-w-0 flex-1 accent-[#c8ff2e]"
               />
-              <span className="w-8 text-right font-mono-num text-[10px] text-white/75">
+              <span className="w-8 shrink-0 text-right font-mono-num text-[10px] text-white/75">
                 {Math.round(originalVolume * 100)}%
               </span>
             </div>
@@ -411,9 +562,9 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
                   onChange={(e) =>
                     onChangeBgmTrack({ ...bgmTrack, volume: Number(e.target.value) / 100 })
                   }
-                  className="flex-1 accent-[#c8ff2e]"
+                  className="min-w-0 flex-1 accent-[#c8ff2e]"
                 />
-                <span className="w-8 text-right font-mono-num text-white/75">
+                <span className="w-8 shrink-0 text-right font-mono-num text-white/75">
                   {Math.round(bgmTrack.volume * 100)}%
                 </span>
               </div>
@@ -449,9 +600,9 @@ export const AudioTrackMixerCard: React.FC<AudioTrackMixerCardProps> = ({
                   onChange={(e) =>
                     onChangeVoiceoverTrack({ ...voiceoverTrack, volume: Number(e.target.value) / 100 })
                   }
-                  className="flex-1 accent-[#c8ff2e]"
+                  className="min-w-0 flex-1 accent-[#c8ff2e]"
                 />
-                <span className="w-8 text-right font-mono-num text-white/75">
+                <span className="w-8 shrink-0 text-right font-mono-num text-white/75">
                   {Math.round(voiceoverTrack.volume * 100)}%
                 </span>
               </div>

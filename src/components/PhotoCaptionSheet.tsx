@@ -376,7 +376,7 @@ export const PhotoCaptionSheet: React.FC<PhotoCaptionSheetProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#131317] md:rounded-2xl max-h-[92dvh]"
+        className="flex w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#131317] max-h-[92dvh] md:max-w-3xl md:rounded-2xl lg:max-w-4xl"
       >
         {bgmUrl && <audio ref={bgmAudioRef} src={bgmUrl} loop preload="auto" className="hidden" />}
         {extraVoUrl && (
@@ -417,76 +417,79 @@ export const PhotoCaptionSheet: React.FC<PhotoCaptionSheetProps> = ({
           </div>
         </div>
 
-        {/* Scrollable Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 sm:px-5 md:px-6 space-y-3">
-          {/* Preview Frame */}
-          <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/70 p-2.5">
-            <div
-              className={`relative overflow-hidden rounded-xl bg-black ${
-                aspectMode === '9:16' ? 'aspect-[9/16] max-h-[30vh]' : 'max-h-[30vh] w-full'
-              }`}
-            >
-              <img
-                src={photo.previewUrl}
-                alt={photo.name}
-                className={`h-full w-full ${
-                  aspectMode === '9:16' ? 'object-cover' : 'max-h-[30vh] object-contain'
+        {/* Scrollable Content (1-col Mobile, 2-col Laptop Studio) */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 sm:px-5 md:px-6">
+          <div className="space-y-3 md:grid md:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] md:items-start md:gap-5 md:space-y-0">
+            {/* Preview Frame */}
+            <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/70 p-2.5">
+              <div
+                className={`relative overflow-hidden rounded-xl bg-black ${
+                  aspectMode === '9:16' ? 'aspect-[9/16] max-h-[26dvh] md:max-h-[42vh]' : 'max-h-[26dvh] w-full md:max-h-[42vh]'
                 }`}
-              />
-              {captionText.trim() && (
-                <div className={`pointer-events-none absolute right-[8%] left-[8%] flex justify-center ${previewPositionClass}`}>
-                  <span
-                    style={{
-                      ...previewTextStyle,
-                      fontSize: '12px',
-                    }}
-                    className={`max-w-full break-words rounded-md text-center leading-tight ${
-                      resolvedVisuals.bgType === 'none' ? 'px-1 py-0.5' : 'px-2 py-0.5 shadow-lg'
-                    }`}
-                  >
-                    {captionText}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center gap-1 rounded-lg bg-white/10 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setAspectMode('9:16')}
-                  className={`rounded-md px-2 py-1 font-semibold ${
-                    aspectMode === '9:16' ? 'bg-[#c8ff2e] text-black' : 'text-white/75'
+              >
+                <img
+                  src={photo.previewUrl}
+                  alt={photo.name}
+                  className={`h-full w-full ${
+                    aspectMode === '9:16' ? 'object-cover' : 'max-h-[26dvh] object-contain md:max-h-[42vh]'
                   }`}
-                >
-                  9:16 Reel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAspectMode('original')}
-                  className={`rounded-md px-2 py-1 font-semibold ${
-                    aspectMode === 'original' ? 'bg-[#c8ff2e] text-black' : 'text-white/75'
-                  }`}
-                >
-                  Original Size
-                </button>
+                />
+                {captionText.trim() && (
+                  <div className={`pointer-events-none absolute right-[8%] left-[8%] flex justify-center ${previewPositionClass}`}>
+                    <span
+                      style={{
+                        ...previewTextStyle,
+                        fontSize: '12px',
+                      }}
+                      className={`max-w-full break-words rounded-md text-center leading-tight ${
+                        resolvedVisuals.bgType === 'none' ? 'px-1 py-0.5' : 'px-2 py-0.5 shadow-lg'
+                      }`}
+                    >
+                      {captionText}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {(bgmTrack || extraVoTrack) && (
-                <button
-                  type="button"
-                  onClick={toggleAudioPreview}
-                  className="flex items-center gap-1 rounded-lg border border-[#c8ff2e]/50 bg-[#c8ff2e]/15 px-2.5 py-1 font-bold text-[#c8ff2e]"
-                >
-                  {isAudioPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                  <span>{isAudioPlaying ? 'Pause Mix' : 'Play Mix'}</span>
-                </button>
-              )}
-            </div>
-          </div>
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1 rounded-lg bg-white/10 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setAspectMode('9:16')}
+                    className={`rounded-md px-2 py-1 font-semibold ${
+                      aspectMode === '9:16' ? 'bg-[#c8ff2e] text-black' : 'text-white/75'
+                    }`}
+                  >
+                    9:16 Reel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAspectMode('original')}
+                    className={`rounded-md px-2 py-1 font-semibold ${
+                      aspectMode === 'original' ? 'bg-[#c8ff2e] text-black' : 'text-white/75'
+                    }`}
+                  >
+                    Original Size
+                  </button>
+                </div>
 
-          {/* Photo Caption Input & AI Helper */}
-          <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3 space-y-2.5">
+                {(bgmTrack || extraVoTrack) && (
+                  <button
+                    type="button"
+                    onClick={toggleAudioPreview}
+                    className="flex items-center gap-1 rounded-lg border border-[#c8ff2e]/50 bg-[#c8ff2e]/15 px-2.5 py-1 font-bold text-[#c8ff2e]"
+                  >
+                    {isAudioPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                    <span>{isAudioPlaying ? 'Pause Mix' : 'Play Mix'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Right Column: Caption Editor, Styles & Audio Mixer */}
+            <div className="space-y-3">
+              {/* Photo Caption Input & AI Helper */}
+              <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Captions className="h-4 w-4 text-[#c8ff2e]" />
@@ -665,40 +668,43 @@ export const PhotoCaptionSheet: React.FC<PhotoCaptionSheetProps> = ({
             </div>
           </div>
 
-          <AudioTrackMixerCard
-            bgmTrack={bgmTrack}
-            onChangeBgmTrack={setBgmTrack}
-            voiceoverTrack={extraVoTrack}
-            onChangeVoiceoverTrack={setExtraVoTrack}
-            studioAiVoiceover={studioAiVoiceover}
-            disabled={isExportingPng || isExportingReel}
-            onToast={onToast}
-          />
+              <AudioTrackMixerCard
+                bgmTrack={bgmTrack}
+                onChangeBgmTrack={setBgmTrack}
+                voiceoverTrack={extraVoTrack}
+                onChangeVoiceoverTrack={setExtraVoTrack}
+                studioAiVoiceover={studioAiVoiceover}
+                disabled={isExportingPng || isExportingReel}
+                onToast={onToast}
+              />
+            </div>
+          </div>
         </div>
 
         {/* Pinned Dual Export Footer: Captioned PNG + Reel MP4 Video */}
-        <div className="shrink-0 border-t border-white/10 bg-[#101014] px-4 py-2.5 pb-safe sm:px-5 md:px-6 md:py-3 space-y-2">
+        <div className="shrink-0 border-t border-white/10 bg-[#101014] px-4 py-2.5 pb-safe sm:px-5 md:px-6 md:py-3">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
           {/* 1. Image Export */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 md:flex-1">
             <button
               type="button"
               disabled={isExportingPng || isExportingReel}
               onClick={() => void handleExportPng(false)}
-              className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-black hover:bg-white/90 disabled:opacity-50 whitespace-nowrap"
+              className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-black hover:bg-white/90 disabled:opacity-50"
             >
               {isExportingPng ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <ImageIcon className="h-4 w-4 shrink-0" />
               )}
-              <span>Download Image (PNG)</span>
+              <span className="truncate">Download Image (PNG)</span>
             </button>
             {mobile && (
               <button
                 type="button"
                 disabled={isExportingPng || isExportingReel}
                 onClick={() => void handleExportPng(true)}
-                className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-50"
+                className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-50"
               >
                 <Share2 className="h-4 w-4" />
                 <span>Share</span>
@@ -707,7 +713,7 @@ export const PhotoCaptionSheet: React.FC<PhotoCaptionSheetProps> = ({
           </div>
 
           {/* 2. Reel Video Export */}
-          <div className="rounded-xl border border-[#c8ff2e]/40 bg-[#c8ff2e]/[0.08] p-2">
+          <div className="flex-1 min-w-0 rounded-xl border border-[#c8ff2e]/40 bg-[#c8ff2e]/[0.08] p-2">
             <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
               <span className="flex items-center gap-1 font-bold text-[#c8ff2e]">
                 <Film className="h-3.5 w-3.5" />
@@ -755,17 +761,17 @@ export const PhotoCaptionSheet: React.FC<PhotoCaptionSheetProps> = ({
                   type="button"
                   disabled={isExportingPng}
                   onClick={() => void handleExportReel(false)}
-                  className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black hover:bg-[#d5ff5c] disabled:opacity-50 whitespace-nowrap"
+                  className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#c8ff2e] px-2.5 text-xs font-bold text-black hover:bg-[#d5ff5c] disabled:opacity-50 sm:px-3"
                 >
                   <Download className="h-4 w-4 shrink-0" />
-                  <span>Download {reelDuration}s Reel MP4</span>
+                  <span className="truncate">Download {reelDuration}s Reel MP4</span>
                 </button>
                 {mobile && (
                   <button
                     type="button"
                     disabled={isExportingPng}
                     onClick={() => void handleExportReel(true)}
-                    className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#c8ff2e]/55 bg-[#c8ff2e]/15 px-3 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/25 disabled:opacity-50"
+                    className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#c8ff2e]/55 bg-[#c8ff2e]/15 px-3 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/25 disabled:opacity-50"
                   >
                     <Share2 className="h-4 w-4" />
                     <span>Share</span>
@@ -773,6 +779,7 @@ export const PhotoCaptionSheet: React.FC<PhotoCaptionSheetProps> = ({
                 )}
               </div>
             )}
+          </div>
           </div>
         </div>
       </div>

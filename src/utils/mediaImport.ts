@@ -233,14 +233,14 @@ function encodeStereoWav(left: Float32Array, right: Float32Array, sampleRate: nu
   return new Blob([buf], { type: 'audio/wav' });
 }
 
-export type StudioBgmPreset = 'chill' | 'upbeat' | 'cinematic';
+export type StudioBgmPreset = 'chill' | 'upbeat' | 'cinematic' | 'aesthetic' | 'hype' | 'acoustic';
 
 /**
  * Generates a clean, loopable royalty-free background music bed on-device (works 100% offline).
  */
 export async function createStudioBgmLoop(preset: StudioBgmPreset): Promise<AudioMixTrack> {
   const sampleRate = 44100;
-  const durationSec = preset === 'upbeat' ? 4 : 6;
+  const durationSec = preset === 'upbeat' || preset === 'hype' ? 4 : 6;
   const length = sampleRate * durationSec;
   const left = new Float32Array(length);
   const right = new Float32Array(length);
@@ -259,14 +259,34 @@ export async function createStudioBgmLoop(preset: StudioBgmPreset): Promise<Audi
             [220.0, 261.63, 329.63], // Am
             [174.61, 220.0, 261.63], // F
           ]
-        : [
-            [146.83, 220.0, 293.66, 349.23], // Dm
-            [130.81, 196.0, 261.63, 329.63], // C
-            [116.54, 174.61, 233.08, 293.66], // Bb
-          ];
+        : preset === 'aesthetic'
+          ? [
+              [246.94, 293.66, 369.99, 440.0], // Bm7
+              [220.0, 277.18, 329.63, 440.0], // A
+              [185.0, 220.0, 277.18, 369.99], // F#m
+            ]
+          : preset === 'hype'
+            ? [
+                [130.81, 155.56, 196.0], // C power
+                [174.61, 207.65, 261.63], // F power
+                [220.0, 261.63, 329.63], // Am power
+                [196.0, 233.08, 293.66], // G power
+              ]
+            : preset === 'acoustic'
+              ? [
+                  [196.0, 246.94, 293.66, 392.0], // G
+                  [164.81, 220.0, 246.94, 329.63], // Em
+                  [130.81, 164.81, 196.0, 261.63], // C
+                  [146.83, 185.0, 220.0, 293.66], // D
+                ]
+              : [
+                  [146.83, 220.0, 293.66, 349.23], // Dm
+                  [130.81, 196.0, 261.63, 329.63], // C
+                  [116.54, 174.61, 233.08, 293.66], // Bb
+                ];
 
   const chordLen = durationSec / chords.length;
-  const beatInterval = preset === 'upbeat' ? 0.5 : 0.75;
+  const beatInterval = preset === 'upbeat' || preset === 'hype' ? 0.35 : 0.75;
 
   for (let i = 0; i < length; i++) {
     const t = i / sampleRate;
@@ -280,21 +300,19 @@ export async function createStudioBgmLoop(preset: StudioBgmPreset): Promise<Audi
     for (let n = 0; n < notes.length; n++) {
       const f = notes[n];
       pad += Math.sin(2 * Math.PI * f * t + n * 0.4) * 0.16;
-      if (preset === 'cinematic') {
+      if (preset === 'cinematic' || preset === 'aesthetic') {
         pad += Math.sin(2 * Math.PI * (f * 0.5) * t) * 0.08;
       }
     }
 
-    // Gentle pulse kick/pluck for upbeat & chill grooves
     let groove = 0;
     if (preset !== 'cinematic') {
       const beatPhase = t % beatInterval;
-      const kickEnv = Math.exp(-beatPhase * (preset === 'upbeat' ? 18 : 12));
-      const kickFreq = 52 + 80 * Math.exp(-beatPhase * 32);
-      groove += Math.sin(2 * Math.PI * kickFreq * beatPhase) * kickEnv * (preset === 'upbeat' ? 0.28 : 0.16);
+      const kickEnv = Math.exp(-beatPhase * (preset === 'hype' ? 24 : preset === 'upbeat' ? 18 : 12));
+      const kickFreq = preset === 'hype' ? 65 : 52;
+      groove += Math.sin(2 * Math.PI * kickFreq * beatPhase) * kickEnv * (preset === 'hype' ? 0.35 : 0.22);
     }
 
-    // Smooth crossfade at loop boundaries
     const loopFade = Math.min(1, t / 0.05) * Math.min(1, (durationSec - t) / 0.05);
     const val = (pad * (0.6 + 0.4 * env) + groove) * 0.55 * loopFade;
     const widthSpread = Math.sin(2 * Math.PI * 0.25 * t) * 0.04;
@@ -303,7 +321,17 @@ export async function createStudioBgmLoop(preset: StudioBgmPreset): Promise<Audi
   }
 
   const label =
-    preset === 'chill' ? 'Lo-Fi Chill BGM' : preset === 'upbeat' ? 'Upbeat Reel BGM' : 'Cinema Pad BGM';
+    preset === 'chill'
+      ? 'Lo-Fi Chill BGM'
+      : preset === 'upbeat'
+        ? 'Upbeat Reel BGM'
+        : preset === 'aesthetic'
+          ? 'Aesthetic Vlog BGM'
+          : preset === 'hype'
+            ? 'Hype Electronic BGM'
+            : preset === 'acoustic'
+              ? 'Acoustic Guitar BGM'
+              : 'Cinema Pad BGM';
 
   return {
     id: `bgm-${preset}-${Date.now()}`,

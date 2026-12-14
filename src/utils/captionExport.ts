@@ -85,10 +85,10 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
     signal,
   } = options;
   const resolvedAppearance = normalizeSubtitleAppearance(appearance || style);
-  const hasAudioExtras = Boolean(bgmTrack || voiceoverTrack);
+  const hasAudioExtras = Boolean(bgmTrack || voiceoverTrack || originalAudioVolume < 0.99);
 
   if (!cues.length && !hasAudioExtras) {
-    throw new Error('Generate captions or add BGM/Voiceover first before exporting.');
+    throw new Error('Generate captions, mute audio, or add BGM/Voiceover first before exporting.');
   }
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('Video export is unsupported in this browser.');

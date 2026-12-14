@@ -1011,7 +1011,7 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       stopMic();
 
-      // Single-prompt fast Camera + Mic open (avoids 2 separate Android permission prompts & slashes open time)
+      // Single combined prompt for Camera + Mic (opens both simultaneously in 1 prompt)
       let videoStream: MediaStream | null = null;
       let combinedAudioStream: MediaStream | null = null;
 
@@ -1038,8 +1038,16 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
         if (cname === 'SecurityError') {
           throw combErr;
         }
-        // If combined call failed (e.g. mic blocked/missing or OverconstrainedError), open video cleanly
+        // Fallback: open video cleanly if combined constraints fail on Realme/Android
         videoStream = await openVideoStreamWithFallback(facingRef.current);
+        try {
+          const fallbackAudio = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          if (fallbackAudio.getAudioTracks().length > 0) {
+            combinedAudioStream = fallbackAudio;
+          }
+        } catch {
+          // ignore mic fallback failure
+        }
       }
 
       if (!videoStream || !videoStream.getVideoTracks().length) {

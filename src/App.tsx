@@ -687,47 +687,62 @@ export default function App() {
   }, [isEffectiveRecording, isImportingMedia]);
 
   const handleMediaFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
     setIsImportingMedia(true);
     try {
-      if (isVideoFile(file)) {
-        showToast('Loading gallery video...');
-        const clip = await importExternalVideoFile(file);
-        if (clip.size <= 250 * 1024 * 1024) {
-          saveClip(clip).catch(() => {});
-          setGalleryClips((prev) => [clip, ...prev.filter((c) => c.id !== clip.id)]);
-          if (clip.thumb) {
-            studio.setLastThumb(clip.thumb);
+      const newClips: RecordedClip[] = [];
+      let lastPhoto: ImportedPhoto | null = null;
+
+      for (const file of files) {
+        if (isVideoFile(file)) {
+          showToast(`Loading gallery video: ${file.name}...`);
+          const clip = await importExternalVideoFile(file);
+          if (clip.size <= 250 * 1024 * 1024) {
+            saveClip(clip).catch(() => {});
+            newClips.push(clip);
+            if (clip.thumb && !studio.lastThumb) {
+              studio.setLastThumb(clip.thumb);
+            }
           }
+        } else if (isImageFile(file)) {
+          const photo = await importExternalImageFile(file);
+          lastPhoto = photo;
         }
+      }
+
+      if (newClips.length > 0) {
+        setGalleryClips((prev) => [...newClips, ...prev.filter((c) => !newClips.some((n) => n.id === c.id))]);
         setShowGallery(false);
         setImportedPhoto((prev) => {
           if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
           return null;
         });
-        setActiveClip({ clip, fromGallery: clip.size <= 250 * 1024 * 1024 });
-        showToast('Video ready! Language chunein aur AI Captions generate karein');
+        setActiveClip({ clip: newClips[0], fromGallery: true });
+        showToast(
+          newClips.length > 1
+            ? `${newClips.length} videos imported! First video loaded for captions`
+            : 'Video ready! Language chunein aur AI Captions generate karein',
+        );
         return;
       }
 
-      if (isImageFile(file)) {
-        const photo = await importExternalImageFile(file);
+      if (lastPhoto) {
         setShowGallery(false);
         setActiveClip(null);
         setImportedPhoto((prev) => {
           if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-          return photo;
+          return lastPhoto;
         });
         showToast('Photo ready! Caption likhein ya AI Caption dabayein');
         return;
       }
 
-      showToast('Please select a video (MP4/MOV) or photo (JPG/PNG).');
+      showToast('Please select valid videos (MP4/MOV) or photos (JPG/PNG).');
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not import selected file.');
+      showToast(err instanceof Error ? err.message : 'Could not import selected files.');
     } finally {
       setIsImportingMedia(false);
     }
@@ -991,7 +1006,7 @@ export default function App() {
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#070709] text-white md:flex-row">
       {/* Main Camera Viewport Area */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar (Compact <= 56px, fits >= 320px with zero overflow) */}
+        {/* Top Bar (Compact <= 56px, fits >= 320px with zero clipping) */}
         <header className="pt-safe relative z-30 flex items-center justify-between gap-1 px-2 pb-1.5 sm:gap-2 sm:px-4 sm:pb-2 lg:px-6">
           <div className="flex items-center shrink-0">
             <span className="font-display text-[11px] font-extrabold tracking-[0.06em] text-white whitespace-nowrap sm:text-sm sm:tracking-[0.16em]">
@@ -999,12 +1014,14 @@ export default function App() {
             </span>
           </div>
 
-          {/* Unified Status / Format Trigger */}
+          {/* Unified Status / Format & Settings Trigger */}
           {studio.cameraReady && (
             <button
               type="button"
               disabled={isEffectiveRecording}
               onClick={() => setShowFormatSheet(true)}
+              title="Open Camera Settings, Filters & Aspect"
+              aria-label="Open camera settings and format"
               className="studio-blur flex h-8 min-w-0 shrink items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 text-[10px] font-semibold text-white backdrop-blur-md transition-colors hover:border-white/30 disabled:opacity-90 whitespace-nowrap sm:h-10 sm:gap-2 sm:px-3.5 sm:text-xs"
             >
               {isEffectiveRecording ? (
@@ -1025,6 +1042,7 @@ export default function App() {
                 </>
               ) : (
                 <>
+                  <SlidersHorizontal className="h-3 w-3 shrink-0 text-[#c8ff2e] sm:hidden" />
                   <span className="font-mono-num text-[#c8ff2e]">{prefs.aspect}</span>
                   <span className="text-white/35">·</span>
                   <span className="font-mono-num">
@@ -1047,6 +1065,7 @@ export default function App() {
               ref={mediaImportInputRef}
               type="file"
               accept="video/*,image/*"
+              multiple
               onChange={handleMediaFileSelected}
               className="hidden"
             />
@@ -1057,14 +1076,16 @@ export default function App() {
               onClick={triggerMediaImport}
               title="Upload Video or Photo for Captions"
               aria-label="Upload video or photo for captions"
-              className="flex h-8 items-center gap-1 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 px-2.5 text-[11px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-40 sm:h-10 sm:px-3 sm:text-xs whitespace-nowrap"
+              className={`flex h-8 items-center justify-center gap-1 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-[11px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-40 sm:h-10 sm:px-3 sm:text-xs whitespace-nowrap ${
+                studio.cameraReady ? 'w-8 sm:w-auto' : 'px-2.5'
+              }`}
             >
               {isImportingMedia ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Upload className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span>Upload</span>
+              <span className={studio.cameraReady ? 'hidden sm:inline' : 'inline'}>Upload</span>
             </button>
 
             {showInstallBtn && (
@@ -1073,7 +1094,9 @@ export default function App() {
                 onClick={handleInstallClick}
                 title="Install app"
                 aria-label="Install app"
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/50 text-[#c8ff2e] hover:bg-white/10 sm:h-10 sm:w-10"
+                className={`${
+                  studio.cameraReady ? 'hidden sm:flex' : 'flex'
+                } h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/50 text-[#c8ff2e] hover:bg-white/10 sm:h-10 sm:w-10`}
               >
                 <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
@@ -1082,19 +1105,36 @@ export default function App() {
             {studio.cameraReady && (
               <>
                 {companionRole === 'host' && !pair.phoneConnected && (
-                  <button
-                    type="button"
-                    disabled={isEffectiveRecording}
-                    onClick={() => {
-                      studio.releaseCameraTrack();
-                      window.setTimeout(() => setShowQrScanner(true), 120);
-                    }}
-                    title="Scan Laptop QR to connect"
-                    aria-label="Scan Laptop QR"
-                    className="flex h-8 w-8 items-center justify-center rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-35 sm:h-10 sm:w-10"
-                  >
-                    <QrCode className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={isEffectiveRecording}
+                      onClick={() => {
+                        if (!pair.active) pair.startPairing();
+                        setShowPairModal(true);
+                      }}
+                      title="Show QR to connect Mobile Camera"
+                      aria-label="Pair Phone QR"
+                      className="hidden h-10 items-center gap-1.5 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 px-3 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-35 md:flex whitespace-nowrap"
+                    >
+                      <Smartphone className="h-3.5 w-3.5 shrink-0" />
+                      <span>Pair QR</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isEffectiveRecording}
+                      onClick={() => {
+                        studio.releaseCameraTrack();
+                        window.setTimeout(() => setShowQrScanner(true), 120);
+                      }}
+                      title="Scan Laptop QR to connect"
+                      aria-label="Scan Laptop QR"
+                      className="flex h-8 w-8 items-center justify-center rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-35 sm:h-10 sm:w-10 md:hidden"
+                    >
+                      <QrCode className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -1132,14 +1172,14 @@ export default function App() {
                   onClick={handlePrimaryFlip}
                   title={activeFacing === 'user' ? 'Switch to Rear camera' : 'Switch to Front camera'}
                   aria-label="Switch camera"
-                  className={`flex h-8 items-center justify-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors disabled:opacity-35 sm:h-10 sm:px-3 ${
+                  className={`hidden h-10 items-center justify-center gap-1 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:opacity-35 md:flex ${
                     activeFacing === 'user'
                       ? 'border-[#c8ff2e]/70 bg-[#c8ff2e]/15 text-[#c8ff2e]'
                       : 'border-white/15 bg-black/50 text-white/90 hover:bg-white/10'
                   }`}
                 >
-                  <SwitchCamera className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${studio.isFlipping ? 'animate-spin' : ''}`} />
-                  <span className="hidden sm:inline whitespace-nowrap">
+                  <SwitchCamera className={`h-4 w-4 shrink-0 ${studio.isFlipping ? 'animate-spin' : ''}`} />
+                  <span className="whitespace-nowrap">
                     {activeFacing === 'user' ? 'Front' : 'Rear'}
                   </span>
                 </button>
@@ -1645,8 +1685,8 @@ export default function App() {
         {/* Mobile Bottom Ergonomic Thumb Dock (Hidden on md: where side studio rail takes over) */}
         {studio.cameraReady && (
           <footer className="pb-safe relative z-30 flex flex-col gap-2 bg-gradient-to-t from-black via-black/90 to-transparent px-3 pt-2.5 sm:px-4 md:hidden">
-            {/* Compact Utility Strip: Zoom + Exposure + CC + Prompt + Voice (fits >=320px cleanly) */}
-            <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto">
+            {/* Compact Utility Strip: Zoom + Exposure + CC + Prompt + Voice + Settings (wraps cleanly >=320px, zero hidden buttons) */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 sm:justify-between">
               <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-white/12 bg-black/60 p-0.5 sm:gap-1 sm:p-1">
                 {zoomOptions.map((z) => (
                   <button
@@ -1663,13 +1703,13 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+              <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
                 {studio.caps.exposureMin !== null && (
                   <button
                     type="button"
                     onClick={() => setShowExposureBar((v) => !v)}
                     aria-label="Exposure adjustment"
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors sm:h-10 sm:w-10 ${
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors sm:h-10 sm:w-10 ${
                       showExposureBar
                         ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
                         : 'border-white/15 bg-black/55 text-white/80'
@@ -1684,7 +1724,7 @@ export default function App() {
                   disabled={studio.recording}
                   onClick={cycleLiveSubtitles}
                   title="Live Subtitles (Off / Burn-in / Preview)"
-                  className={`flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors disabled:opacity-45 whitespace-nowrap sm:h-10 sm:px-2.5 sm:text-xs ${
+                  className={`flex h-8 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors disabled:opacity-45 whitespace-nowrap sm:h-10 sm:px-2.5 sm:text-xs ${
                     prefs.subtitles.enabled
                       ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
                       : 'border-white/15 bg-black/55 text-white/85'
@@ -1697,7 +1737,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => updateTeleprompter({ enabled: !prefs.teleprompter.enabled })}
-                  className={`flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:h-10 sm:px-2.5 sm:text-xs ${
+                  className={`flex h-8 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:h-10 sm:px-2.5 sm:text-xs ${
                     prefs.teleprompter.enabled
                       ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
                       : 'border-white/15 bg-black/55 text-white/85'
@@ -1711,7 +1751,7 @@ export default function App() {
                   type="button"
                   onClick={() => setShowScriptModal(true)}
                   title="Script & AI Voiceover"
-                  className={`flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:h-10 sm:px-2.5 sm:text-xs ${
+                  className={`flex h-8 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:h-10 sm:px-2.5 sm:text-xs ${
                     voiceoverTrack && useVoiceoverInTake
                       ? 'border-[#c8ff2e] bg-[#c8ff2e]/15 text-[#c8ff2e]'
                       : 'border-white/15 bg-black/55 text-white/85'
@@ -1788,8 +1828,8 @@ export default function App() {
 
       {/* Desktop / Tablet / Mobile-Landscape Studio Control Rail (>= 768px) */}
       {studio.cameraReady && (
-        <aside className="hidden h-full min-h-0 w-[270px] shrink-0 flex-col justify-between overflow-hidden border-l border-white/10 bg-[#131317] p-3 md:flex lg:w-[340px] lg:p-5">
-          <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto pr-1 lg:gap-5">
+        <aside className="hidden h-full min-h-0 w-[280px] shrink-0 flex-col justify-between overflow-hidden border-l border-white/10 bg-[#131317] p-3 md:flex lg:w-[348px] xl:w-[372px] lg:p-4">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 lg:gap-4">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold text-white">Studio Deck</h2>
@@ -1801,7 +1841,7 @@ export default function App() {
                 type="button"
                 disabled={isEffectiveRecording}
                 onClick={() => setShowFormatSheet(true)}
-                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-black/30 px-2.5 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-45 lg:h-10 lg:px-3"
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-black/30 px-2.5 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-45 lg:h-9 lg:px-3"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[#c8ff2e]" />
                 Settings
@@ -1810,7 +1850,7 @@ export default function App() {
 
             {/* Aspect Ratio Selector */}
             <div>
-              <span className="mb-2 block text-xs font-semibold text-white/70">Format</span>
+              <span className="mb-1.5 block text-xs font-semibold text-white/70">Format</span>
               <div className="grid grid-cols-4 gap-1.5">
                 {(['9:16', '4:5', '1:1', '16:9'] as AspectKey[]).map((a) => (
                   <button
@@ -1818,7 +1858,7 @@ export default function App() {
                     type="button"
                     disabled={studio.recording}
                     onClick={() => setPrefs((p) => ({ ...p, aspect: a }))}
-                    className={`h-10 rounded-xl font-mono-num text-xs font-bold transition-colors disabled:opacity-45 ${
+                    className={`h-9 rounded-xl font-mono-num text-xs font-bold transition-colors disabled:opacity-45 ${
                       prefs.aspect === a
                         ? 'bg-white text-black'
                         : 'border border-white/10 bg-black/25 text-white/75 hover:border-white/25'
@@ -1832,7 +1872,7 @@ export default function App() {
 
             {/* Zoom & Exposure */}
             <div>
-              <span className="mb-2 block text-xs font-semibold text-white/70">
+              <span className="mb-1.5 block text-xs font-semibold text-white/70">
                 Lens Zoom {studio.caps.hwZoomMax ? '(Optical)' : '(Digital)'}
               </span>
               <div className="grid grid-cols-3 gap-1.5">
@@ -1842,7 +1882,7 @@ export default function App() {
                     type="button"
                     disabled={studio.recording}
                     onClick={() => studio.applyZoom(z)}
-                    className={`h-10 rounded-xl font-mono-num text-xs font-bold transition-colors disabled:opacity-45 ${
+                    className={`h-9 rounded-xl font-mono-num text-xs font-bold transition-colors disabled:opacity-45 ${
                       studio.zoom === z
                         ? 'bg-white text-black'
                         : 'border border-white/10 bg-black/25 text-white/75 hover:border-white/25'
@@ -1854,8 +1894,8 @@ export default function App() {
               </div>
 
               {studio.caps.exposureMin !== null && studio.caps.exposureMax !== null && (
-                <div className="mt-3 rounded-xl border border-white/10 bg-black/25 p-3">
-                  <div className="mb-1.5 flex items-center justify-between text-xs">
+                <div className="mt-2.5 rounded-xl border border-white/10 bg-black/25 p-2.5">
+                  <div className="mb-1 flex items-center justify-between text-xs">
                     <span className="flex items-center gap-1.5 text-white/75">
                       <SunMedium className="h-3.5 w-3.5 text-[#c8ff2e]" />
                       Exposure
@@ -1877,111 +1917,115 @@ export default function App() {
               )}
             </div>
 
-            {/* Teleprompter & AI Voiceover Cards */}
+            {/* Compact 2-Column Quick Studio Controls so everything stays visible on 1280x720 Laptops */}
             <div className="grid gap-2">
-              <button
-                type="button"
-                onClick={() => updateTeleprompter({ enabled: !prefs.teleprompter.enabled })}
-                className={`flex h-11 items-center justify-between rounded-xl border px-3.5 text-xs font-semibold transition-colors ${
-                  prefs.teleprompter.enabled
-                    ? 'border-[#c8ff2e] bg-[#c8ff2e]/12 text-[#c8ff2e]'
-                    : 'border-white/12 bg-black/25 text-white/85 hover:border-white/25'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <FileText className="h-4 w-4" />
-                  Teleprompter Overlay
-                </span>
-                <span className="font-mono-num">
-                  {prefs.teleprompter.enabled ? `On · ${prefs.teleprompter.speed}` : 'Off'}
-                </span>
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => updateTeleprompter({ enabled: !prefs.teleprompter.enabled })}
+                  className={`flex h-11 flex-col items-start justify-center rounded-xl border px-2.5 text-left transition-colors ${
+                    prefs.teleprompter.enabled
+                      ? 'border-[#c8ff2e] bg-[#c8ff2e]/12 text-[#c8ff2e]'
+                      : 'border-white/12 bg-black/25 text-white/85 hover:border-white/25'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    Teleprompter
+                  </span>
+                  <span className="font-mono-num text-[10px] opacity-75">
+                    {prefs.teleprompter.enabled ? `On · ${prefs.teleprompter.speed}` : 'Off'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={studio.recording}
-                onClick={cycleLiveSubtitles}
-                className={`flex h-11 items-center justify-between rounded-xl border px-3.5 text-xs font-semibold transition-colors disabled:opacity-45 ${
-                  prefs.subtitles.enabled
-                    ? 'border-[#c8ff2e] bg-[#c8ff2e]/12 text-[#c8ff2e]'
-                    : 'border-white/12 bg-black/25 text-white/85 hover:border-white/25'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Captions className="h-4 w-4" />
-                  Live Subtitles (CC)
-                </span>
-                <span className="font-mono-num">
-                  {prefs.subtitles.enabled
-                    ? prefs.subtitles.burnIn
-                      ? 'Burn-in'
-                      : 'Preview'
-                    : 'Off'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={studio.recording}
+                  onClick={cycleLiveSubtitles}
+                  className={`flex h-11 flex-col items-start justify-center rounded-xl border px-2.5 text-left transition-colors disabled:opacity-45 ${
+                    prefs.subtitles.enabled
+                      ? 'border-[#c8ff2e] bg-[#c8ff2e]/12 text-[#c8ff2e]'
+                      : 'border-white/12 bg-black/25 text-white/85 hover:border-white/25'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <Captions className="h-3.5 w-3.5 shrink-0" />
+                    Live CC
+                  </span>
+                  <span className="font-mono-num text-[10px] opacity-75">
+                    {prefs.subtitles.enabled
+                      ? prefs.subtitles.burnIn
+                        ? 'Burn-in'
+                        : 'Preview'
+                      : 'Off'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setShowScriptModal(true)}
-                className="flex h-11 items-center justify-between rounded-xl border border-white/12 bg-black/25 px-3.5 text-xs font-semibold text-white/85 hover:border-white/25"
-              >
-                <span className="flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-[#c8ff2e]" />
-                  Script &amp; AI Voiceover
-                </span>
-                <span className="text-white/50">{voiceoverTrack ? 'Ready' : 'Open'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setShowScriptModal(true)}
+                  className="flex h-11 flex-col items-start justify-center rounded-xl border border-white/12 bg-black/25 px-2.5 text-left text-white/85 hover:border-white/25"
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#c8ff2e]" />
+                    Script &amp; VO
+                  </span>
+                  <span className="text-[10px] text-white/55">
+                    {voiceoverTrack ? 'AI Voice Ready' : 'Write / TTS'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={isEffectiveRecording || isImportingMedia}
-                onClick={triggerMediaImport}
-                className="flex h-11 items-center justify-between rounded-xl border border-[#c8ff2e]/35 bg-[#c8ff2e]/[0.08] px-3.5 text-xs font-semibold text-[#c8ff2e] hover:bg-[#c8ff2e]/15 disabled:opacity-45"
-              >
-                <span className="flex items-center gap-2">
-                  <Upload className="h-4 w-4 shrink-0" />
-                  <span>Upload Video / Photo</span>
-                </span>
-                <span className="text-[11px] text-white/70">Captions + BGM</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={isEffectiveRecording || isImportingMedia}
+                  onClick={triggerMediaImport}
+                  className="flex h-11 flex-col items-start justify-center rounded-xl border border-[#c8ff2e]/35 bg-[#c8ff2e]/[0.08] px-2.5 text-left text-[#c8ff2e] hover:bg-[#c8ff2e]/15 disabled:opacity-45"
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <Upload className="h-3.5 w-3.5 shrink-0" />
+                    Upload Media
+                  </span>
+                  <span className="text-[10px] text-white/70">Captions + BGM</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={isEffectiveRecording || studio.isFlipping}
-                onClick={handlePrimaryFlip}
-                className="flex h-11 items-center justify-between rounded-xl border border-white/12 bg-black/25 px-3.5 text-xs font-semibold text-white/85 hover:border-white/25 disabled:opacity-45"
-              >
-                <span className="flex items-center gap-2">
-                  <SwitchCamera className={`h-4 w-4 text-[#c8ff2e] ${studio.isFlipping ? 'animate-spin' : ''}`} />
-                  {isRemoteStudioActive ? 'Switch Phone Camera' : 'Switch Camera'}
-                </span>
-                <span className="font-mono-num text-white/60">
-                  {studio.isFlipping ? 'Switching...' : activeFacing === 'user' ? 'Front' : 'Rear'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={isEffectiveRecording || studio.isFlipping}
+                  onClick={handlePrimaryFlip}
+                  className="flex h-11 flex-col items-start justify-center rounded-xl border border-white/12 bg-black/25 px-2.5 text-left text-white/85 hover:border-white/25 disabled:opacity-45"
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <SwitchCamera className={`h-3.5 w-3.5 shrink-0 text-[#c8ff2e] ${studio.isFlipping ? 'animate-spin' : ''}`} />
+                    {isRemoteStudioActive ? 'Flip Phone' : 'Switch Cam'}
+                  </span>
+                  <span className="font-mono-num text-[10px] text-white/60">
+                    {studio.isFlipping ? 'Switching...' : activeFacing === 'user' ? 'Front' : 'Rear'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={isEffectiveRecording}
-                onClick={cycleMirrorMode}
-                className={`flex h-11 items-center justify-between rounded-xl border px-3.5 text-xs font-semibold transition-colors disabled:opacity-45 ${
-                  studio.mirrorMode === 'true'
-                    ? 'border-[#c8ff2e] bg-[#c8ff2e]/12 text-[#c8ff2e]'
-                    : 'border-white/12 bg-black/25 text-white/85 hover:border-white/25'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <FlipHorizontal2 className="h-4 w-4 text-[#c8ff2e]" />
-                  Mirror View
-                </span>
-                <span className="font-mono-num">
-                  {studio.mirrorMode === 'auto'
-                    ? 'Auto'
-                    : studio.mirrorMode === 'true'
-                      ? 'True'
-                      : 'Mirrored'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={isEffectiveRecording}
+                  onClick={cycleMirrorMode}
+                  className={`flex h-11 flex-col items-start justify-center rounded-xl border px-2.5 text-left transition-colors disabled:opacity-45 ${
+                    studio.mirrorMode === 'true'
+                      ? 'border-[#c8ff2e] bg-[#c8ff2e]/12 text-[#c8ff2e]'
+                      : 'border-white/12 bg-black/25 text-white/85 hover:border-white/25'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <FlipHorizontal2 className="h-3.5 w-3.5 shrink-0 text-[#c8ff2e]" />
+                    Mirror View
+                  </span>
+                  <span className="font-mono-num text-[10px] opacity-75">
+                    {studio.mirrorMode === 'auto'
+                      ? 'Auto'
+                      : studio.mirrorMode === 'true'
+                        ? 'True View'
+                        : 'Mirrored'}
+                  </span>
+                </button>
+              </div>
 
               {/* Pair Any Mobile Camera (Wireless QR & USB Cable Camera) */}
               {companionRole === 'host' && (

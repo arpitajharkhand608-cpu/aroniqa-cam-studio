@@ -36,10 +36,11 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
             <button
               type="button"
               onClick={onImportMedia}
-              className="flex h-10 items-center gap-1.5 rounded-xl bg-[#c8ff2e] px-3 text-xs font-bold text-black hover:bg-[#d5ff5c]"
+              className="flex h-10 items-center gap-1.5 rounded-xl bg-[#c8ff2e] px-2.5 text-xs font-bold text-black hover:bg-[#d5ff5c] sm:px-3"
             >
               <Upload className="h-4 w-4 shrink-0" />
-              <span>Upload Video / Photo</span>
+              <span className="sm:hidden">Upload</span>
+              <span className="hidden sm:inline">Upload Video / Photo</span>
             </button>
           )}
           <button
