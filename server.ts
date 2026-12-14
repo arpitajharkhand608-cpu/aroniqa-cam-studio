@@ -4,7 +4,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -186,19 +186,19 @@ async function generateCaptionsWithRetry(
   audioBase64: string,
   mimeType: string,
   languageHint: string,
-  attempts = 3,
+  attempts = 2,
 ): Promise<string> {
-  const targets: Array<{ client: () => GoogleGenAI; model: string }> = [
+  const targets: Array<{ client: () => GoogleGenAI; model: string; lowThinking?: boolean }> = [
     { client: getV1BetaClient, model: 'gemini-3.5-transcribe' },
-    { client: getV1BetaClient, model: 'gemini-4-hydrogen' },
-    { client: getAiClient, model: 'gemini-4-hydrogen' },
+    { client: getAiClient, model: 'gemini-3.5-flash-lite' },
+    { client: getAiClient, model: 'gemini-4-hydrogen', lowThinking: true },
   ];
 
   let lastError: unknown;
   for (const target of targets) {
     for (let i = 0; i < attempts; i++) {
       try {
-        const response = await target.client().models.generateContent({
+        const call = target.client().models.generateContent({
           model: target.model,
           contents: {
             parts: [
@@ -211,11 +211,21 @@ async function generateCaptionsWithRetry(
               { text: getCaptionPrompt(languageHint) },
             ],
           },
+          ...(target.lowThinking
+            ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
+            : {}),
         });
+        const response = await Promise.race([
+          call,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`${target.model} timed out`)), 15_000),
+          ),
+        ]);
 
         const text = response.text?.trim() || '';
         if (text) return text;
         lastError = new Error('Caption model returned an empty transcript.');
+        break; // empty output on this model -> advance immediately to next fallback model
       } catch (err: unknown) {
         lastError = err;
         const msg = extractReadableErrorMessage(err, String(err));
@@ -231,17 +241,24 @@ async function generateCaptionsWithRetry(
           msg.toLowerCase().includes('quota') ||
           msg.includes('limit: 0') ||
           msg.includes('BILLING');
-        const isRetryable =
-          !isHardQuota &&
-          (msg.includes('429') ||
-            msg.includes('503') ||
-            msg.includes('RESOURCE_EXHAUSTED') ||
-            msg.includes('UNAVAILABLE') ||
-            msg.includes('fetch'));
-        if (!isRetryable || i === attempts - 1) {
+        if (isHardQuota) {
           throw err;
         }
-        await new Promise((r) => setTimeout(r, 1200 * (i + 1)));
+        const isRetryable =
+          msg.includes('429') ||
+          msg.includes('503') ||
+          msg.includes('500') ||
+          msg.includes('high demand') ||
+          msg.includes('timed out') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('fetch');
+        if (!isRetryable) {
+          break;
+        }
+        if (i < attempts - 1) {
+          await new Promise((r) => setTimeout(r, 800 * (i + 1)));
+        }
       }
     }
   }
@@ -294,24 +311,49 @@ async function startServer() {
           : 'Write ONE punchy 4-8 word Instagram Reel / Photo hook caption strictly in crisp, engaging English. No hashtags, no quotes.';
 
     try {
-      const response = await getV1BetaClient().models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data: imageBase64 } },
-            {
-              text: [
-                'Look at this creator photo and write a short, viral on-screen caption overlay.',
-                langInstruction,
-                'Output ONLY the caption text itself.',
-              ].join('\n'),
+      const imageTargets: Array<{ client: () => GoogleGenAI; model: string; lowThinking?: boolean }> = [
+        { client: getAiClient, model: 'gemini-3.5-flash-lite' },
+        { client: getAiClient, model: 'gemini-4-hydrogen', lowThinking: true },
+      ];
+      let caption = '';
+      let lastImgErr: unknown = null;
+      for (const target of imageTargets) {
+        try {
+          const call = target.client().models.generateContent({
+            model: target.model,
+            contents: {
+              parts: [
+                { inlineData: { mimeType, data: imageBase64 } },
+                {
+                  text: [
+                    'Look at this creator photo and write a short, viral on-screen caption overlay.',
+                    langInstruction,
+                    'Output ONLY the caption text itself.',
+                  ].join('\n'),
+                },
+              ],
             },
-          ],
-        },
-      });
-
-      const caption = (response.text || '').trim().replace(/^["']|["']$/g, '');
+            ...(target.lowThinking
+              ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
+              : {}),
+          });
+          const response = await Promise.race([
+            call,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`${target.model} timed out`)), 12_000),
+            ),
+          ]);
+          const parsed = (response.text || '').trim().replace(/^["']|["']$/g, '');
+          if (parsed) {
+            caption = parsed;
+            break;
+          }
+        } catch (err) {
+          lastImgErr = err;
+        }
+      }
       if (!caption) {
+        if (lastImgErr) throw lastImgErr;
         res.status(500).json({ error: 'Model returned an empty image caption.' });
         return;
       }
