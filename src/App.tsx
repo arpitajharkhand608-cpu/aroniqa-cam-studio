@@ -285,9 +285,15 @@ export default function App() {
   const [showExposureBar, setShowExposureBar] = useState(false);
   const [showDesktopCamList, setShowDesktopCamList] = useState(false);
 
+  type ImportBatchItem =
+    | { kind: 'video'; clip: RecordedClip; fromGallery: boolean }
+    | { kind: 'photo'; photo: ImportedPhoto };
+
   const [galleryClips, setGalleryClips] = useState<RecordedClip[]>([]);
   const [activeClip, setActiveClip] = useState<{ clip: RecordedClip; fromGallery: boolean } | null>(null);
   const [importedPhoto, setImportedPhoto] = useState<ImportedPhoto | null>(null);
+  const [importBatch, setImportBatch] = useState<ImportBatchItem[]>([]);
+  const [importBatchIndex, setImportBatchIndex] = useState(0);
   const [isImportingMedia, setIsImportingMedia] = useState(false);
   const mediaImportInputRef = useRef<HTMLInputElement | null>(null);
   const [voiceoverTrack, setVoiceoverTrack] = useState<VoiceoverTrack | null>(null);
@@ -671,7 +677,57 @@ export default function App() {
       }
       return { ...prev, clip: updated };
     });
+    setImportBatch((prev) =>
+      prev.map((item) =>
+        item.kind === 'video' && item.clip.id === clipId
+          ? { ...item, clip: { ...item.clip, subtitles: cues } }
+          : item,
+      ),
+    );
     setGalleryClips((prev) => prev.map((c) => (c.id === clipId ? { ...c, subtitles: cues } : c)));
+  }, []);
+
+  const handleSaveExportedClip = useCallback(
+    (exported: RecordedClip) => {
+      if (exported.size > 250 * 1024 * 1024) return;
+      saveClip(exported).catch(() => {});
+      setGalleryClips((prev) => [exported, ...prev.filter((c) => c.id !== exported.id)]);
+      if (exported.thumb) {
+        studio.setLastThumb(exported.thumb);
+        try {
+          localStorage.setItem('procam-last-thumb-v1', exported.thumb);
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    },
+    [studio],
+  );
+
+  const clearImportBatch = useCallback(() => {
+    setImportBatch((prev) => {
+      for (const item of prev) {
+        if (item.kind === 'photo' && item.photo.previewUrl) {
+          URL.revokeObjectURL(item.photo.previewUrl);
+        }
+      }
+      return [];
+    });
+    setImportBatchIndex(0);
+  }, []);
+
+  const openBatchItemAt = useCallback((items: ImportBatchItem[], idx: number) => {
+    const target = items[idx];
+    if (!target) return;
+    setImportBatchIndex(idx);
+    setShowGallery(false);
+    if (target.kind === 'video') {
+      setImportedPhoto(null);
+      setActiveClip({ clip: target.clip, fromGallery: target.fromGallery });
+    } else {
+      setActiveClip(null);
+      setImportedPhoto(target.photo);
+    }
   }, []);
 
   const openGallery = async () => {
@@ -692,55 +748,74 @@ export default function App() {
     if (files.length === 0) return;
 
     setIsImportingMedia(true);
+    clearImportBatch();
     try {
-      const newClips: RecordedClip[] = [];
-      let lastPhoto: ImportedPhoto | null = null;
+      const savedClips: RecordedClip[] = [];
+      const batchItems: ImportBatchItem[] = [];
+      let firstImportError = '';
+      let hasOversizeVideo = false;
 
       for (const file of files) {
         if (isVideoFile(file)) {
-          showToast(`Loading gallery video: ${file.name}...`);
-          const clip = await importExternalVideoFile(file);
-          if (clip.size <= 250 * 1024 * 1024) {
-            saveClip(clip).catch(() => {});
-            newClips.push(clip);
-            if (clip.thumb && !studio.lastThumb) {
-              studio.setLastThumb(clip.thumb);
+          try {
+            showToast(`Loading gallery video: ${file.name}...`);
+            const clip = await importExternalVideoFile(file);
+            const savedToGallery = clip.size <= 250 * 1024 * 1024;
+            if (savedToGallery) {
+              saveClip(clip).catch(() => {});
+              savedClips.push(clip);
+              if (clip.thumb && !studio.lastThumb) {
+                studio.setLastThumb(clip.thumb);
+              }
+            } else {
+              hasOversizeVideo = true;
+            }
+            batchItems.push({ kind: 'video', clip, fromGallery: savedToGallery });
+          } catch (err) {
+            if (!firstImportError) {
+              firstImportError = err instanceof Error ? err.message : `Could not open ${file.name}`;
             }
           }
         } else if (isImageFile(file)) {
-          const photo = await importExternalImageFile(file);
-          lastPhoto = photo;
+          try {
+            const photo = await importExternalImageFile(file);
+            batchItems.push({ kind: 'photo', photo });
+          } catch (err) {
+            if (!firstImportError) {
+              firstImportError = err instanceof Error ? err.message : `Could not open ${file.name}`;
+            }
+          }
         }
       }
 
-      if (newClips.length > 0) {
-        setGalleryClips((prev) => [...newClips, ...prev.filter((c) => !newClips.some((n) => n.id === c.id))]);
-        setShowGallery(false);
-        setImportedPhoto((prev) => {
-          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-          return null;
-        });
-        setActiveClip({ clip: newClips[0], fromGallery: true });
-        showToast(
-          newClips.length > 1
-            ? `${newClips.length} videos imported! First video loaded for captions`
-            : 'Video ready! Language chunein aur AI Captions generate karein',
-        );
+      if (savedClips.length > 0) {
+        setGalleryClips((prev) => [
+          ...savedClips,
+          ...prev.filter((c) => !savedClips.some((n) => n.id === c.id)),
+        ]);
+      }
+
+      if (batchItems.length > 0) {
+        setImportBatch(batchItems);
+        openBatchItemAt(batchItems, 0);
+        const first = batchItems[0];
+        if (batchItems.length > 1) {
+          showToast(
+            `${batchItems.length} files imported! Header me Prev / Next se switch karein`,
+          );
+        } else if (first.kind === 'video') {
+          showToast(
+            hasOversizeVideo
+              ? 'Large video loaded — captions banayein aur close karne se pehle Download karein'
+              : 'Video ready! Language chunein aur AI Captions generate karein',
+          );
+        } else {
+          showToast('Photo ready! Caption likhein ya AI Caption dabayein');
+        }
         return;
       }
 
-      if (lastPhoto) {
-        setShowGallery(false);
-        setActiveClip(null);
-        setImportedPhoto((prev) => {
-          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-          return lastPhoto;
-        });
-        showToast('Photo ready! Caption likhein ya AI Caption dabayein');
-        return;
-      }
-
-      showToast('Please select valid videos (MP4/MOV) or photos (JPG/PNG).');
+      showToast(firstImportError || 'Please select valid videos (MP4/MOV) or photos (JPG/PNG).');
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Could not import selected files.');
     } finally {
@@ -760,6 +835,7 @@ export default function App() {
     } catch {
       // ignore storage error
     }
+    clearImportBatch();
     setActiveClip(null);
     showToast('Clip deleted');
   };
@@ -2365,7 +2441,10 @@ export default function App() {
             open={showGallery}
             clips={galleryClips}
             onClose={() => setShowGallery(false)}
-            onSelectClip={(clip) => setActiveClip({ clip, fromGallery: true })}
+            onSelectClip={(clip) => {
+              clearImportBatch();
+              setActiveClip({ clip, fromGallery: true });
+            }}
             onImportMedia={triggerMediaImport}
           />
         )}
@@ -2374,15 +2453,27 @@ export default function App() {
           <ClipResultSheet
             clip={activeClip?.clip || null}
             allowDelete={!!activeClip?.fromGallery}
+            batchInfo={
+              importBatch.length > 1
+                ? {
+                    index: importBatchIndex,
+                    total: importBatch.length,
+                    label: activeClip.clip.name,
+                    onSelectIndex: (idx) => openBatchItemAt(importBatch, idx),
+                  }
+                : null
+            }
             defaultLanguage={prefs.subtitles.language}
             defaultStyle={prefs.subtitles.style}
             defaultFont={prefs.subtitles.font}
             defaultAccentColor={prefs.subtitles.accentColor}
             studioAiVoiceover={voiceoverTrack}
             onSubtitlesUpdated={handleClipSubtitlesUpdated}
+            onClipExported={handleSaveExportedClip}
             onAppearanceChange={updateSubtitles}
             onLanguageChange={(language) => updateSubtitles({ language })}
             onClose={() => {
+              clearImportBatch();
               setActiveClip(null);
               studio.ensurePreviewActive();
             }}
@@ -2394,6 +2485,16 @@ export default function App() {
         {importedPhoto && (
           <PhotoCaptionSheet
             photo={importedPhoto}
+            batchInfo={
+              importBatch.length > 1
+                ? {
+                    index: importBatchIndex,
+                    total: importBatch.length,
+                    label: importedPhoto.name,
+                    onSelectIndex: (idx) => openBatchItemAt(importBatch, idx),
+                  }
+                : null
+            }
             defaultLanguage={prefs.subtitles.language}
             defaultStyle={prefs.subtitles.style}
             defaultFont={prefs.subtitles.font}
@@ -2401,11 +2502,10 @@ export default function App() {
             studioAiVoiceover={voiceoverTrack}
             onAppearanceChange={updateSubtitles}
             onLanguageChange={(language) => updateSubtitles({ language })}
+            onReelExported={handleSaveExportedClip}
             onClose={() => {
-              setImportedPhoto((prev) => {
-                if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-                return null;
-              });
+              clearImportBatch();
+              setImportedPhoto(null);
               studio.ensurePreviewActive();
             }}
             onToast={showToast}

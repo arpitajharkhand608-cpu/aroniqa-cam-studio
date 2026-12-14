@@ -475,6 +475,7 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       name: `${baseName}${suffix}.${ext}`,
       mime: outMime,
       size: outBlob.size,
+      date: Date.now(),
       duration: totalSec,
       width,
       height,
@@ -572,6 +573,7 @@ export async function exportPhotoWithCaptionAsPng(options: PhotoExportOptions): 
 
 export interface PhotoReelExportOptions extends PhotoExportOptions {
   durationSec: number;
+  cues?: SubtitleCue[];
   bgmTrack?: AudioMixTrack | null;
   voiceoverTrack?: AudioMixTrack | null;
   onProgress?: (pct: number) => void;
@@ -585,6 +587,7 @@ export async function exportPhotoAsReelVideo(options: PhotoReelExportOptions): P
   const {
     photo,
     captionText,
+    cues = [],
     appearance,
     position,
     aspectMode = '9:16',
@@ -708,7 +711,21 @@ export async function exportPhotoAsReelVideo(options: PhotoReelExportOptions): P
     const drawAtProgress = (p: number) => {
       const zoom = 1 + 0.06 * p;
       drawCoverImage(ctx, img, target.width, target.height, zoom);
-      if (captionText.trim()) {
+      if (cues.length > 0) {
+        const curSec = p * durationSec;
+        const activeCue = findActiveCue(cues, curSec);
+        if (activeCue) {
+          drawSubtitleOverlay(
+            ctx,
+            target.width,
+            target.height,
+            activeCue.text,
+            resolvedAppearance,
+            activeCue.progress,
+            position,
+          );
+        }
+      } else if (captionText.trim()) {
         drawSubtitleOverlay(
           ctx,
           target.width,
@@ -722,6 +739,21 @@ export async function exportPhotoAsReelVideo(options: PhotoReelExportOptions): P
     };
 
     drawAtProgress(0);
+    let thumb = '';
+    try {
+      const tw = 360;
+      const th = Math.max(2, Math.round((tw * target.height) / target.width));
+      const tc = document.createElement('canvas');
+      tc.width = tw;
+      tc.height = th;
+      const tctx = tc.getContext('2d');
+      if (tctx) {
+        tctx.drawImage(canvas, 0, 0, tw, th);
+        thumb = tc.toDataURL('image/jpeg', 0.72);
+      }
+    } catch {
+      thumb = '';
+    }
 
     await new Promise<void>((resolve, reject) => {
       const handleAbort = () => {
@@ -801,7 +833,8 @@ export async function exportPhotoAsReelVideo(options: PhotoReelExportOptions): P
       aspect: aspectMode === '9:16' ? '9:16' : photo.aspect,
       presetLabel: 'Photo Reel',
       isMp4,
-      thumb: '',
+      thumb,
+      subtitles: cues.length > 0 ? cues : undefined,
       blob: outBlob,
     };
   } finally {

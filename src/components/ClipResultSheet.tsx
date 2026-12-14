@@ -48,12 +48,19 @@ import {
 interface ClipResultSheetProps {
   clip: RecordedClip | null;
   allowDelete?: boolean;
+  batchInfo?: {
+    index: number;
+    total: number;
+    label?: string;
+    onSelectIndex: (idx: number) => void;
+  } | null;
   defaultLanguage?: SubtitleLanguage;
   defaultStyle?: SubtitleStyle;
   defaultFont?: SubtitleFont;
   defaultAccentColor?: string;
   studioAiVoiceover?: VoiceoverTrack | null;
   onSubtitlesUpdated?: (clipId: string, cues: SubtitleCue[]) => void;
+  onClipExported?: (exported: RecordedClip) => void;
   onAppearanceChange?: (appearance: SubtitleAppearance) => void;
   onLanguageChange?: (language: SubtitleLanguage) => void;
   onClose: () => void;
@@ -70,12 +77,14 @@ const IG_REELS_MAX_SECONDS = 15 * 60;
 export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   clip,
   allowDelete = false,
+  batchInfo = null,
   defaultLanguage = 'en-IN',
   defaultStyle = 'viral-gold',
   defaultFont = 'auto',
   defaultAccentColor = 'auto',
   studioAiVoiceover = null,
   onSubtitlesUpdated,
+  onClipExported,
   onAppearanceChange,
   onLanguageChange,
   onClose,
@@ -409,6 +418,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
       });
       setCaptionedClip(rendered);
       setCaptionedCacheKey(cuesCacheKey);
+      onClipExported?.(rendered);
       return rendered;
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === 'AbortError') {
@@ -553,6 +563,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     setCaptionStatus(`Extracting audio (${langLabel})...`);
     try {
       let extracted: { chunks: ExtractedWavChunk[]; totalDurationSec: number } | null = null;
+      let usedVoiceoverSource = false;
       if (clip.audioBlob && clip.audioBlob.size > 512) {
         try {
           extracted = await extractCompactWavChunks(clip.audioBlob);
@@ -561,7 +572,23 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
         }
       }
       if (!extracted) {
-        extracted = await extractCompactWavChunks(clip.blob);
+        try {
+          extracted = await extractCompactWavChunks(clip.blob);
+        } catch (videoAudioErr) {
+          if (extraVoTrack?.blob && extraVoTrack.blob.size > 512) {
+            setCaptionStatus(`Extracting Voiceover (${langLabel})...`);
+            extracted = await extractCompactWavChunks(extraVoTrack.blob);
+            usedVoiceoverSource = true;
+          } else {
+            const msg = videoAudioErr instanceof Error ? videoAudioErr.message : '';
+            if (msg.toLowerCase().includes('silent') || msg.toLowerCase().includes('no spoken audio')) {
+              throw new Error(
+                'Is video me speech audio nahi hai — Voiceover add karein ya "Write" button se manual caption likhein.',
+              );
+            }
+            throw videoAudioErr;
+          }
+        }
       }
 
       const { chunks } = extracted;
@@ -601,7 +628,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
 
       const numbered = merged.map((cue, idx) => ({ ...cue, id: idx + 1 }));
       if (!numbered.length) {
-        throw new Error('No clear speech detected in this clip.');
+        throw new Error('No clear speech detected in this audio.');
       }
 
       setCaptionedClip(null);
@@ -614,7 +641,11 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
         const cur = previewVideoRef.current.currentTime || 0;
         setActiveCue(lookupActiveCue(numbered, cur));
       }
-      onToast(`Generated ${numbered.length} ${langLabel} caption lines — ready for .SRT & Video Export`);
+      onToast(
+        usedVoiceoverSource
+          ? `Generated ${numbered.length} ${langLabel} captions from Voiceover!`
+          : `Generated ${numbered.length} ${langLabel} caption lines — ready for .SRT & Video Export`,
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Caption generation failed.';
       setCaptionError(msg);
@@ -776,6 +807,31 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
               <X className="h-5 w-5" />
             </button>
           </div>
+
+          {batchInfo && batchInfo.total > 1 && (
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-[#c8ff2e]/30 bg-[#c8ff2e]/10 px-2.5 py-1.5 text-[11px]">
+              <button
+                type="button"
+                disabled={batchInfo.index <= 0 || isExportingCaptioned || isGeneratingCaptions}
+                onClick={() => batchInfo.onSelectIndex(batchInfo.index - 1)}
+                className="rounded-lg border border-white/15 bg-black/45 px-2.5 py-1 font-semibold text-white hover:bg-white/10 disabled:opacity-40"
+              >
+                ← Prev
+              </button>
+              <span className="truncate font-mono-num font-bold text-[#c8ff2e]">
+                File {batchInfo.index + 1} / {batchInfo.total}
+                {batchInfo.label ? ` · ${batchInfo.label}` : ''}
+              </span>
+              <button
+                type="button"
+                disabled={batchInfo.index >= batchInfo.total - 1 || isExportingCaptioned || isGeneratingCaptions}
+                onClick={() => batchInfo.onSelectIndex(batchInfo.index + 1)}
+                className="rounded-lg border border-white/15 bg-black/45 px-2.5 py-1 font-semibold text-white hover:bg-white/10 disabled:opacity-40"
+              >
+                Next →
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Middle Content (1-col Mobile, 2-col Laptop Studio) */}

@@ -119,7 +119,17 @@ export async function importExternalImageFile(file: File): Promise<ImportedPhoto
   try {
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Could not load this image file.'));
+      img.onerror = () => {
+        const isHeic =
+          /heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name);
+        reject(
+          new Error(
+            isHeic
+              ? 'HEIC/HEIF photo is not supported directly in this browser — export as JPG/PNG from your phone gallery and try again.'
+              : 'Could not load this image file.',
+          ),
+        );
+      };
       img.src = previewUrl;
     });
     const width = Math.max(2, img.naturalWidth || 1080);
