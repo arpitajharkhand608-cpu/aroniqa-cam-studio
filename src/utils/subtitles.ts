@@ -72,8 +72,8 @@ function normalizeCueTimeline(
       if (end > nextStart) {
         // Resolve overlap cleanly without leaving dead gap
         end = Math.max(start + 0.2, nextStart);
-      } else if (nextStart - end <= 0.18) {
-        // Bridge tiny <180ms pauses so captions flow smoothly without visual flicker
+      } else if (nextStart - end <= 0.45) {
+        // Bridge natural <=450ms pauses so captions flow smoothly without visual blink
         end = nextStart;
       }
     }
@@ -85,7 +85,87 @@ function normalizeCueTimeline(
       text: cur.text,
     });
   }
+  if (normalized.length > 0 && normalized[0].startSec - offsetSec <= 0.45) {
+    normalized[0] = {
+      ...normalized[0],
+      startSec: Number(offsetSec.toFixed(3)),
+    };
+  }
   return normalized;
+}
+
+/**
+ * Splits a long manual/pasted paragraph into balanced 1-2 line Reels beats (~3-5 words each, no 1-word/emoji orphans)
+ * so the full quote displays sequentially without covering the video behind a giant text wall.
+ */
+export function splitTextIntoReelsSegments(rawText: string, maxCharsPerBeat = 42, maxWordsPerBeat = 6): string[] {
+  const clean = rawText.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const words = clean.split(' ').filter(Boolean);
+  if (words.length <= maxWordsPerBeat && clean.length <= maxCharsPerBeat + 6) {
+    return [clean];
+  }
+
+  // Split gently on major sentence/clause boundaries while keeping punctuation + trailing emojis attached
+  const clauses = clean
+    .split(/(?<=[.!?,।])\s+(?=[\p{L}\p{N}])/u)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const beats: string[] = [];
+  for (const clause of clauses) {
+    const cWords = clause.split(/\s+/).filter(Boolean);
+    if (cWords.length <= maxWordsPerBeat && clause.length <= maxCharsPerBeat + 8) {
+      beats.push(clause);
+      continue;
+    }
+    const chunkCount = Math.max(
+      2,
+      Math.ceil(cWords.length / 5),
+      Math.ceil(clause.length / maxCharsPerBeat),
+    );
+    const baseSize = Math.floor(cWords.length / chunkCount);
+    let extra = cWords.length % chunkCount;
+    let cursor = 0;
+    for (let k = 0; k < chunkCount && cursor < cWords.length; k++) {
+      const take = baseSize + (extra > 0 ? 1 : 0);
+      if (extra > 0) extra -= 1;
+      const part = cWords.slice(cursor, cursor + take).join(' ').trim();
+      cursor += take;
+      if (part) beats.push(part);
+    }
+  }
+  return beats.length ? beats : [clean];
+}
+
+export function expandLongCuesForReels(inputCues: SubtitleCue[]): SubtitleCue[] {
+  const out: SubtitleCue[] = [];
+  for (const cue of inputCues) {
+    const clean = cue.text.trim();
+    if (!clean) continue;
+    const segments = splitTextIntoReelsSegments(clean);
+    if (segments.length <= 1) {
+      out.push({ ...cue, id: out.length + 1, text: clean });
+      continue;
+    }
+    const span = Math.max(0.6, cue.endSec - cue.startSec);
+    const totalWeight = segments.reduce((sum, s) => sum + Math.max(6, s.length), 0);
+    let cursor = cue.startSec;
+    for (let i = 0; i < segments.length; i++) {
+      const isLast = i === segments.length - 1;
+      const share = (Math.max(6, segments[i].length) / totalWeight) * span;
+      const segStart = Number(cursor.toFixed(3));
+      const segEnd = Number((isLast ? cue.endSec : Math.min(cue.endSec, cursor + share)).toFixed(3));
+      cursor = segEnd;
+      out.push({
+        id: out.length + 1,
+        startSec: segStart,
+        endSec: Math.max(segStart + 0.15, segEnd),
+        text: segments[i],
+      });
+    }
+  }
+  return out;
 }
 
 export function parseTimestampedTranscriptToCues(
@@ -332,7 +412,6 @@ function wrapCaptionLines(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
-  maxLines = 2,
 ): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
@@ -350,10 +429,6 @@ function wrapCaptionLines(
     }
   }
   if (current) lines.push(current);
-
-  if (lines.length > maxLines) {
-    return lines.slice(lines.length - maxLines);
-  }
   return lines;
 }
 
@@ -396,24 +471,29 @@ export function drawSubtitleOverlay(
   if (!clean) return;
 
   const visuals = resolveSubtitleVisuals(appearanceOrStyle);
-  const rawDisplay = clean.length > 92 ? `…${clean.slice(clean.length - 90).trimStart()}` : clean;
-  const display = visuals.uppercase ? rawDisplay.toUpperCase() : rawDisplay;
+  const display = visuals.uppercase ? clean.toUpperCase() : clean;
 
   const baseDim = Math.min(width, height);
-  const fontSize = Math.max(22, Math.round(baseDim * (visuals.uppercase ? 0.047 : 0.044)));
-  const lineHeight = Math.round(fontSize * 1.28);
-  const maxBoxWidth = Math.round(width * 0.84);
+  let fontSize = Math.max(22, Math.round(baseDim * (visuals.uppercase ? 0.047 : 0.044)));
+  const minFitFont = Math.max(15, Math.round(baseDim * 0.028));
+  const maxBoxWidth = Math.round(width * 0.86);
 
   ctx.save();
   const italicPrefix = visuals.italic ? 'italic ' : '';
-  ctx.font = `${italicPrefix}${visuals.fontWeight} ${fontSize}px ${visuals.fontFamily}`;
   ctx.textBaseline = 'middle';
 
-  const lines = wrapCaptionLines(ctx, display, maxBoxWidth - fontSize * 1.1, 2);
+  let lines: string[] = [];
+  for (let pass = 0; pass < 6; pass++) {
+    ctx.font = `${italicPrefix}${visuals.fontWeight} ${fontSize}px ${visuals.fontFamily}`;
+    lines = wrapCaptionLines(ctx, display, maxBoxWidth - fontSize * 1.1);
+    if (lines.length <= 2 || fontSize <= minFitFont) break;
+    fontSize = Math.max(minFitFont, Math.round(fontSize * 0.86));
+  }
   if (!lines.length) {
     ctx.restore();
     return;
   }
+  const lineHeight = Math.round(fontSize * 1.28);
 
   let widest = 0;
   for (const line of lines) {

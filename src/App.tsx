@@ -1082,11 +1082,11 @@ export default function App() {
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#070709] text-white md:flex-row">
       {/* Main Camera Viewport Area */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar (Compact <= 56px, fits >= 320px with zero clipping) */}
-        <header className="pt-safe relative z-30 flex items-center justify-between gap-1 px-2 pb-1.5 sm:gap-2 sm:px-4 sm:pb-2 lg:px-6">
+        {/* Top Bar (Compact <= 56px, fits >= 320px with zero overlap) */}
+        <header className="pt-safe relative z-30 flex items-center justify-between gap-1.5 overflow-hidden px-2 pb-1.5 sm:gap-2 sm:px-4 sm:pb-2 lg:px-6">
           <div className="flex items-center shrink-0">
-            <span className="font-display text-[11px] font-extrabold tracking-[0.06em] text-white whitespace-nowrap sm:text-sm sm:tracking-[0.16em]">
-              ARONIQA<span className="hidden sm:inline"> CAM</span>
+            <span className="font-display text-[11px] font-extrabold tracking-[0.06em] text-white whitespace-nowrap sm:text-sm sm:tracking-[0.14em]">
+              ARONIQA<span className="hidden xl:inline"> CAM</span>
             </span>
           </div>
 
@@ -1098,7 +1098,7 @@ export default function App() {
               onClick={() => setShowFormatSheet(true)}
               title="Open Camera Settings, Filters & Aspect"
               aria-label="Open camera settings and format"
-              className="studio-blur flex h-8 min-w-0 shrink items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 text-[10px] font-semibold text-white backdrop-blur-md transition-colors hover:border-white/30 disabled:opacity-90 whitespace-nowrap sm:h-10 sm:gap-2 sm:px-3.5 sm:text-xs"
+              className="studio-blur flex h-8 shrink-0 items-center gap-1 overflow-hidden rounded-full border border-white/15 bg-black/55 px-2.5 text-[10px] font-semibold text-white backdrop-blur-md transition-colors hover:border-white/30 disabled:opacity-90 whitespace-nowrap sm:h-9 sm:gap-1.5 sm:px-3 sm:text-xs xl:h-10 xl:px-3.5"
             >
               {isEffectiveRecording ? (
                 <>
@@ -1128,8 +1128,8 @@ export default function App() {
                         ? '720p'
                         : '1080p'}
                   </span>
-                  <span className="hidden text-white/35 sm:inline">·</span>
-                  <span className="hidden font-mono-num sm:inline">{studio.exportSpec.fps}fps</span>
+                  <span className="hidden text-white/35 xl:inline">·</span>
+                  <span className="hidden font-mono-num xl:inline">{studio.exportSpec.fps}fps</span>
                 </>
               )}
             </button>
@@ -1152,8 +1152,8 @@ export default function App() {
               onClick={triggerMediaImport}
               title="Upload Video or Photo for Captions"
               aria-label="Upload video or photo for captions"
-              className={`flex h-8 items-center justify-center gap-1 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-[11px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-40 sm:h-10 sm:px-3 sm:text-xs whitespace-nowrap ${
-                studio.cameraReady ? 'w-8 sm:w-auto' : 'px-2.5'
+              className={`flex h-8 items-center justify-center gap-1 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-[11px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-40 sm:h-9 xl:h-10 xl:px-3 xl:text-xs whitespace-nowrap ${
+                studio.cameraReady ? 'w-8 sm:w-9 xl:w-auto' : 'px-2.5'
               }`}
             >
               {isImportingMedia ? (
@@ -1161,7 +1161,7 @@ export default function App() {
               ) : (
                 <Upload className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span className={studio.cameraReady ? 'hidden sm:inline' : 'inline'}>Upload</span>
+              <span className={studio.cameraReady ? 'hidden xl:inline' : 'inline'}>Upload</span>
             </button>
 
             {showInstallBtn && (
@@ -1171,8 +1171,8 @@ export default function App() {
                 title="Install app"
                 aria-label="Install app"
                 className={`${
-                  studio.cameraReady ? 'hidden sm:flex' : 'flex'
-                } h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/50 text-[#c8ff2e] hover:bg-white/10 sm:h-10 sm:w-10`}
+                  studio.cameraReady ? 'hidden xl:flex' : 'flex'
+                } h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/50 text-[#c8ff2e] hover:bg-white/10 sm:h-9 sm:w-9 xl:h-10 xl:w-10`}
               >
                 <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
@@ -1191,10 +1191,10 @@ export default function App() {
                       }}
                       title="Show QR to connect Mobile Camera"
                       aria-label="Pair Phone QR"
-                      className="hidden h-10 items-center gap-1.5 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 px-3 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-35 md:flex whitespace-nowrap"
+                      className="hidden h-9 w-9 items-center justify-center gap-1.5 rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-xs font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-35 md:flex xl:h-10 xl:w-auto xl:px-3 whitespace-nowrap"
                     >
                       <Smartphone className="h-3.5 w-3.5 shrink-0" />
-                      <span>Pair QR</span>
+                      <span className="hidden xl:inline">Pair QR</span>
                     </button>
 
                     <button
@@ -1206,7 +1206,7 @@ export default function App() {
                       }}
                       title="Scan Laptop QR to connect"
                       aria-label="Scan Laptop QR"
-                      className="flex h-8 w-8 items-center justify-center rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-35 sm:h-10 sm:w-10 md:hidden"
+                      className="flex h-8 w-8 items-center justify-center rounded-full border border-[#c8ff2e]/50 bg-[#c8ff2e]/12 text-[#c8ff2e] hover:bg-[#c8ff2e]/20 disabled:opacity-35 sm:h-9 sm:w-9 md:hidden"
                     >
                       <QrCode className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                     </button>
@@ -1218,7 +1218,7 @@ export default function App() {
                   onClick={cycleOverlayGuide}
                   title="Grid & Reels Safe-Zone"
                   aria-label="Toggle framing guides"
-                  className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors sm:h-10 sm:w-10 ${
+                  className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors sm:h-9 sm:w-9 xl:h-10 xl:w-10 ${
                     prefs.overlayGuide !== 'none'
                       ? 'border-[#c8ff2e]/70 bg-[#c8ff2e]/15 text-[#c8ff2e]'
                       : 'border-white/15 bg-black/50 text-white/80'
@@ -1233,7 +1233,7 @@ export default function App() {
                   onClick={handlePrimaryTorch}
                   title="Flash / Torch"
                   aria-label="Toggle torch"
-                  className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors disabled:opacity-30 sm:h-10 sm:w-10 ${
+                  className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors disabled:opacity-30 sm:h-9 sm:w-9 xl:h-10 xl:w-10 ${
                     activeTorch
                       ? 'border-[#c8ff2e] bg-[#c8ff2e] text-black'
                       : 'border-white/15 bg-black/50 text-white/80'
@@ -1248,14 +1248,14 @@ export default function App() {
                   onClick={handlePrimaryFlip}
                   title={activeFacing === 'user' ? 'Switch to Rear camera' : 'Switch to Front camera'}
                   aria-label="Switch camera"
-                  className={`hidden h-10 items-center justify-center gap-1 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:opacity-35 md:flex ${
+                  className={`hidden h-9 w-9 items-center justify-center gap-1 rounded-full border text-[11px] font-semibold transition-colors disabled:opacity-35 md:flex xl:h-10 xl:w-auto xl:px-3 ${
                     activeFacing === 'user'
                       ? 'border-[#c8ff2e]/70 bg-[#c8ff2e]/15 text-[#c8ff2e]'
                       : 'border-white/15 bg-black/50 text-white/90 hover:bg-white/10'
                   }`}
                 >
                   <SwitchCamera className={`h-4 w-4 shrink-0 ${studio.isFlipping ? 'animate-spin' : ''}`} />
-                  <span className="whitespace-nowrap">
+                  <span className="hidden whitespace-nowrap xl:inline">
                     {activeFacing === 'user' ? 'Front' : 'Rear'}
                   </span>
                 </button>

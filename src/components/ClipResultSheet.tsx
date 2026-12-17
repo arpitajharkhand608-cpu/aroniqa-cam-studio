@@ -7,6 +7,8 @@ import {
   Download,
   FileVideo,
   Loader2,
+  Maximize2,
+  Minimize2,
   Minus,
   Palette,
   Pencil,
@@ -31,6 +33,7 @@ import { exportVideoWithCaptions } from '../utils/captionExport';
 import { formatBytes, formatDuration } from '../utils/hardwareTier';
 import {
   cuesToSrt,
+  expandLongCuesForReels,
   extractCompactWavChunks,
   parseTimestampedTranscriptToCues,
   type ExtractedWavChunk,
@@ -119,6 +122,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
 
   const [videoFrameBox, setVideoFrameBox] = useState<{ width: number; height: number } | null>(null);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
+  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
 
   const [originalAudioVol, setOriginalAudioVol] = useState(1);
   const [bgmTrack, setBgmTrack] = useState<AudioMixTrack | null>(null);
@@ -126,6 +130,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   const [bgmUrl, setBgmUrl] = useState('');
   const [extraVoUrl, setExtraVoUrl] = useState('');
 
+  const previewStageRef = useRef<HTMLDivElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const firstCueInputRef = useRef<HTMLInputElement | null>(null);
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -248,7 +253,34 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     const ro = new ResizeObserver(measure);
     ro.observe(vid);
     return () => ro.disconnect();
-  }, [videoUrl, clip?.id, clip?.width, clip?.height]);
+  }, [videoUrl, clip?.id, clip?.width, clip?.height, isPreviewFullscreen]);
+
+  useEffect(() => {
+    const handleFsChange = () => {
+      const stage = previewStageRef.current;
+      const fsEl = document.fullscreenElement;
+      setIsPreviewFullscreen(Boolean(stage && fsEl === stage));
+      requestAnimationFrame(() => measureVideoFrameBox());
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
+
+  const togglePreviewFullscreen = async () => {
+    const stage = previewStageRef.current;
+    if (!stage) return;
+    try {
+      if (document.fullscreenElement === stage) {
+        await document.exitFullscreen();
+      } else if (stage.requestFullscreen) {
+        await stage.requestFullscreen();
+      } else {
+        onToast('Fullscreen is unsupported on this browser.');
+      }
+    } catch {
+      onToast('Fullscreen toggle blocked by browser.');
+    }
+  };
 
   const currentAppearance: SubtitleAppearance = useMemo(
     () => ({
@@ -278,6 +310,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
       return { ...c, startSec, endSec };
     });
   }, [cues, syncOffsetSec]);
+
+  const playbackCues = useMemo(() => expandLongCuesForReels(effectiveCues), [effectiveCues]);
 
   useEffect(() => {
     if (!bgmTrack?.blob) {
@@ -526,11 +560,11 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   };
 
   const syncCueAtTime = (sec: number) => {
-    if (!effectiveCues.length) {
+    if (!playbackCues.length) {
       setActiveCue((prev) => (prev ? null : prev));
       return;
     }
-    const next = lookupActiveCue(effectiveCues, sec);
+    const next = lookupActiveCue(playbackCues, sec);
     setActiveCue((prev) => {
       if (!next && !prev) return prev;
       if (next && prev && prev.text === next.text && Math.abs(prev.progress - next.progress) < 0.015) {
@@ -541,13 +575,13 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   };
 
   useEffect(() => {
-    if (!isPreviewPlaying || !videoUrl || !effectiveCues.length) return;
+    if (!isPreviewPlaying || !videoUrl || !playbackCues.length) return;
     let rafId = 0;
     const step = () => {
       const vid = previewVideoRef.current;
       if (vid && !vid.paused && !vid.ended) {
         const sec = vid.currentTime || 0;
-        const next = lookupActiveCue(effectiveCues, sec);
+        const next = lookupActiveCue(playbackCues, sec);
         setActiveCue((prev) => {
           if (!next && !prev) return prev;
           if (next && prev && prev.text === next.text && Math.abs(prev.progress - next.progress) < 0.015) {
@@ -560,7 +594,7 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
     };
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [effectiveCues, isPreviewPlaying, videoUrl]);
+  }, [playbackCues, isPreviewPlaying, videoUrl]);
 
   const handleGenerateAiCaptions = async (targetLang?: SubtitleLanguage) => {
     if (isGeneratingCaptions || isExportingCaptioned) return;
@@ -646,10 +680,11 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
       setSyncOffsetSec(0);
       setCues(numbered);
       setShowPreviewCaptions(true);
+      setShowCueEditor(true);
       onSubtitlesUpdated?.(clip.id, numbered);
       if (previewVideoRef.current) {
         const cur = previewVideoRef.current.currentTime || 0;
-        setActiveCue(lookupActiveCue(numbered, cur));
+        setActiveCue(lookupActiveCue(expandLongCuesForReels(numbered), cur));
       }
       onToast(
         usedVoiceoverSource
@@ -690,7 +725,14 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
             const e = Math.max(s + 0.25, Number((c.endSec + nextOffset).toFixed(3)));
             return { ...c, startSec: s, endSec: e };
           });
-    setActiveCue(lookupActiveCue(shifted, cur));
+    setActiveCue(lookupActiveCue(expandLongCuesForReels(shifted), cur));
+  };
+
+  const handleSplitLongCuesIntoBeats = () => {
+    const split = expandLongCuesForReels(cues);
+    if (split.length <= cues.length) return;
+    applyCuesUpdate(split);
+    onToast(`Split into ${split.length} crisp caption beats!`);
   };
 
   const handleAddManualCue = () => {
@@ -788,13 +830,13 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
         const e = Math.max(s + 0.25, Number((c.endSec + next).toFixed(3)));
         return { ...c, startSec: s, endSec: e };
       });
-      setActiveCue(lookupActiveCue(shifted, cur));
+      setActiveCue(lookupActiveCue(expandLongCuesForReels(shifted), cur));
     }
   };
 
   const handleDownloadSrt = () => {
-    if (!effectiveCues.length) return;
-    const srtContent = cuesToSrt(effectiveCues);
+    if (!playbackCues.length) return;
+    const srtContent = cuesToSrt(playbackCues);
     const srtBlob = new Blob([srtContent], { type: 'application/x-subrip;charset=utf-8' });
     const url = URL.createObjectURL(srtBlob);
     const a = document.createElement('a');
@@ -808,8 +850,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
   };
 
   const handleCopyCaptions = async () => {
-    if (!effectiveCues.length) return;
-    const plain = effectiveCues.map((c) => c.text).join('\n');
+    if (!playbackCues.length) return;
+    const plain = playbackCues.map((c) => c.text).join('\n');
     try {
       await navigator.clipboard.writeText(plain);
       onToast('Captions text copied!');
@@ -932,16 +974,37 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
               )}
 
               {videoUrl && (
-                <div className="relative overflow-hidden rounded-2xl bg-black">
+                <div
+                  ref={previewStageRef}
+                  className={`relative overflow-hidden bg-black ${
+                    isPreviewFullscreen ? 'flex h-screen w-screen items-center justify-center' : 'rounded-2xl'
+                  }`}
+                >
                   {bgmUrl && <audio ref={bgmAudioRef} src={bgmUrl} loop preload="auto" className="hidden" />}
                   {extraVoUrl && <audio ref={voAudioRef} src={extraVoUrl} preload="auto" className="hidden" />}
+                  {playbackCues.length > 0 && showPreviewCaptions && (
+                    <span className="pointer-events-none absolute top-2 left-2 z-10 rounded-full border border-[#c8ff2e]/40 bg-black/70 px-2 py-0.5 text-[10px] font-bold text-[#c8ff2e] backdrop-blur-sm">
+                      Live Preview
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void togglePreviewFullscreen()}
+                    aria-label={isPreviewFullscreen ? 'Exit Fullscreen' : 'Fullscreen with Captions'}
+                    title={isPreviewFullscreen ? 'Exit Fullscreen' : 'Fullscreen with Captions'}
+                    className="absolute top-2 right-2 z-10 flex h-8 items-center gap-1 rounded-full border border-white/20 bg-black/70 px-2.5 text-[10px] font-semibold text-white backdrop-blur-sm hover:bg-black/90"
+                  >
+                    {isPreviewFullscreen ? <Minimize2 className="h-3.5 w-3.5 text-[#c8ff2e]" /> : <Maximize2 className="h-3.5 w-3.5 text-[#c8ff2e]" />}
+                    <span>{isPreviewFullscreen ? 'Exit' : 'Full'}</span>
+                  </button>
               <video
                 ref={previewVideoRef}
                 src={videoUrl}
                 poster={clip.thumb || undefined}
                 controls
+                controlsList="nofullscreen"
                 playsInline
-                preload="metadata"
+                preload="auto"
                 onLoadedMetadata={(e) => {
                   const d = e.currentTarget.duration;
                   if (Number.isFinite(d) && d > 0.2) {
@@ -952,8 +1015,10 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                   measureVideoFrameBox();
                 }}
                 onPlay={(e) => {
+                  const cur = e.currentTarget.currentTime || 0;
                   setIsPreviewPlaying(true);
-                  syncExtraAudioPlayback(true, e.currentTarget.currentTime || 0);
+                  syncCueAtTime(cur);
+                  syncExtraAudioPlayback(true, cur);
                 }}
                 onPause={(e) => {
                   setIsPreviewPlaying(false);
@@ -968,15 +1033,19 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                   syncCueAtTime(e.currentTarget.currentTime);
                   syncExtraAudioPlayback(!e.currentTarget.paused, e.currentTarget.currentTime || 0);
                 }}
-                className="max-h-[26dvh] w-full bg-black object-contain sm:max-h-[32vh] md:max-h-[42vh]"
+                className={
+                  isPreviewFullscreen
+                    ? 'h-full w-full bg-black object-contain'
+                    : 'max-h-[26dvh] w-full bg-black object-contain sm:max-h-[32vh] md:max-h-[42vh]'
+                }
               />
               {showPreviewCaptions &&
                 ((activeCue?.text && activeCue.text.trim()) ||
                   (!isPreviewPlaying &&
                   (previewVideoRef.current?.currentTime || 0) < 0.25 &&
-                  effectiveCues.length > 0 &&
-                  effectiveCues[0].text.trim()
-                    ? effectiveCues[0].text
+                  playbackCues.length > 0 &&
+                  playbackCues[0].text.trim()
+                    ? playbackCues[0].text
                     : '')) &&
                 videoFrameBox &&
                 videoFrameBox.width > 0 && (() => {
@@ -984,8 +1053,8 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                     (activeCue?.text && activeCue.text.trim()) ||
                     (!isPreviewPlaying &&
                     (previewVideoRef.current?.currentTime || 0) < 0.25 &&
-                    effectiveCues.length > 0
-                      ? effectiveCues[0].text
+                    playbackCues.length > 0
+                      ? playbackCues[0].text
                       : '');
                   if (!previewRaw.trim()) return null;
                   const hasTwoTone =
@@ -1013,7 +1082,10 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                               ...previewTextStyle,
                               fontSize: `${Math.max(
                                 9.5,
-                                Math.min(13.5, videoFrameBox.width * (resolvedVisuals.uppercase ? 0.06 : 0.056)),
+                                Math.min(
+                                  isPreviewFullscreen ? 28 : 13.5,
+                                  videoFrameBox.width * (resolvedVisuals.uppercase ? 0.06 : 0.056),
+                                ),
                               ).toFixed(1)}px`,
                             }}
                             className={`max-w-full break-words rounded-md text-center leading-tight ${
@@ -1238,6 +1310,16 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
                         Manual &amp; Line Editor ({effectiveCues.length})
                       </span>
                       <div className="flex flex-wrap items-center gap-1">
+                        {playbackCues.length > effectiveCues.length && (
+                          <button
+                            type="button"
+                            onClick={handleSplitLongCuesIntoBeats}
+                            title="Split long paragraph into editable 1-2 line timed beats"
+                            className="flex h-7 items-center gap-1 rounded-md border border-[#c8ff2e]/50 bg-[#c8ff2e]/15 px-2 text-[10px] font-bold text-[#c8ff2e] hover:bg-[#c8ff2e]/25"
+                          >
+                            Split ({playbackCues.length})
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={handleAppendCueLine}
@@ -1445,10 +1527,13 @@ export const ClipResultSheet: React.FC<ClipResultSheetProps> = ({
             {captionError && (
               <p className="mt-2 text-[11px] leading-relaxed text-[#ff8aa0]">{captionError}</p>
             )}
-            {effectiveCues.length > 0 && !captionError && (
+            {playbackCues.length > 0 && !captionError && (
               <p className="mt-2 text-[11px] text-white/60">
-                {effectiveCues.filter((c) => c.text.trim()).length} caption line
-                {effectiveCues.filter((c) => c.text.trim()).length === 1 ? '' : 's'} ready — type directly above or tap Edit to adjust timing.
+                {playbackCues.length > effectiveCues.length
+                  ? `${playbackCues.length} sequential 1-2 line beats ready (poora caption bina video dhake chalega).`
+                  : showCueEditor
+                    ? `${playbackCues.filter((c) => c.text.trim()).length} caption line${playbackCues.filter((c) => c.text.trim()).length === 1 ? '' : 's'} ready.`
+                    : `${playbackCues.filter((c) => c.text.trim()).length} caption line${playbackCues.filter((c) => c.text.trim()).length === 1 ? '' : 's'} ready — tap Edit above to view or adjust timing.`}
               </p>
             )}
           </div>

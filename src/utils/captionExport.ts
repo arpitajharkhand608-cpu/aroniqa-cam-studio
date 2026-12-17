@@ -8,7 +8,7 @@ import type {
 } from '../types/studio';
 import { getSupportedRecordingMimes } from './hardwareTier';
 import { repairMp4FirstChunkDuration } from './mp4Fix';
-import { drawSubtitleOverlay } from './subtitles';
+import { drawSubtitleOverlay, expandLongCuesForReels } from './subtitles';
 import { normalizeSubtitleAppearance } from './subtitleThemes';
 
 export interface CaptionExportOptions {
@@ -318,11 +318,12 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       }
     };
 
+    const playbackCues = expandLongCuesForReels(cues);
     const drawFrame = () => {
       if (stopped) return;
       ctx.drawImage(vid, 0, 0, width, height);
-      if (cues.length > 0) {
-        const activeCue = findActiveCue(cues, vid.currentTime || 0);
+      if (playbackCues.length > 0) {
+        const activeCue = findActiveCue(playbackCues, vid.currentTime || 0);
         if (activeCue) {
           drawSubtitleOverlay(
             ctx,
@@ -482,7 +483,7 @@ export async function exportVideoWithCaptions(options: CaptionExportOptions): Pr
       fps,
       isMp4,
       actualBitrateBps: totalSec > 0 ? Math.round((outBlob.size * 8) / totalSec) : clip.actualBitrateBps,
-      subtitles: cues,
+      subtitles: playbackCues.length ? playbackCues : cues,
       blob: outBlob,
     };
   } finally {
@@ -705,15 +706,21 @@ export async function exportPhotoAsReelVideo(options: PhotoReelExportOptions): P
     };
 
     const resolvedAppearance = normalizeSubtitleAppearance(appearance);
+    const photoReelCues =
+      cues.length > 0
+        ? expandLongCuesForReels(cues)
+        : captionText.trim()
+          ? expandLongCuesForReels([{ id: 1, startSec: 0, endSec: durationSec, text: captionText }])
+          : [];
     const totalMs = Math.max(1500, durationSec * 1000);
     const startPerf = performance.now();
 
     const drawAtProgress = (p: number) => {
       const zoom = 1 + 0.06 * p;
       drawCoverImage(ctx, img, target.width, target.height, zoom);
-      if (cues.length > 0) {
+      if (photoReelCues.length > 0) {
         const curSec = p * durationSec;
-        const activeCue = findActiveCue(cues, curSec);
+        const activeCue = findActiveCue(photoReelCues, curSec);
         if (activeCue) {
           drawSubtitleOverlay(
             ctx,
@@ -725,16 +732,6 @@ export async function exportPhotoAsReelVideo(options: PhotoReelExportOptions): P
             position,
           );
         }
-      } else if (captionText.trim()) {
-        drawSubtitleOverlay(
-          ctx,
-          target.width,
-          target.height,
-          captionText,
-          resolvedAppearance,
-          p,
-          position,
-        );
       }
     };
 

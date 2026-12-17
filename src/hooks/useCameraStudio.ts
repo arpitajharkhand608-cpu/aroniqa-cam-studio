@@ -740,7 +740,7 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
           : deviceProfile.isLowRam
             ? 24
             : Math.min(30, spec.fps);
-      const minGap = 1000 / effectiveDrawFps - 2;
+      const minGap = 1000 / effectiveDrawFps - 5.5;
       const dt = lastDrawRef.current ? ts - lastDrawRef.current : 0;
       if (dt > 0 && dt < minGap) return;
       if (dt > 0) autoHealEngine.recordFrameDelta(dt, effectiveDrawFps);
@@ -2172,14 +2172,18 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
       for (const mode of startModes) {
         if (startedRecorder) break;
         const streamCandidate = buildCaptureStream(mode, withAudio);
+        const encodeVideoBps =
+          mode === 'canvas'
+            ? Math.min(spec.videoBps, spec.fps === 60 ? 12_000_000 : 9_000_000)
+            : spec.videoBps;
         const optionList: Array<MediaRecorderOptions | undefined> = [
           ...mimes.map((mimeType) => ({
-            videoBitsPerSecond: spec.videoBps,
+            videoBitsPerSecond: encodeVideoBps,
             audioBitsPerSecond: spec.audioBps,
             mimeType,
           })),
           {
-            videoBitsPerSecond: spec.videoBps,
+            videoBitsPerSecond: encodeVideoBps,
             audioBitsPerSecond: spec.audioBps,
           },
           undefined,
@@ -2213,8 +2217,8 @@ export function useCameraStudio(options: UseCameraStudioOptions) {
               stopRecording();
             };
 
-            // 10s chunks slash fMP4 fragment count 3.3x for smoother IG parser & lower CPU heat
-            candidateRec.start(10_000);
+            // 2s GOP/fragment chunks flush cleanly without stalling encoder buffers or freezing playback start
+            candidateRec.start(2_000);
             startedRecorder = candidateRec;
             startedStream = streamCandidate;
             usedBypass = mode === 'bypass';

@@ -45,10 +45,10 @@ export const COLOR_GRADE_FILTERS: Record<ColorGrade, { label: string; filter: st
 };
 
 const MIME_CANDIDATES = [
-  'video/mp4;codecs=avc1.640033,mp4a.40.2', // H.264 High L5.1 (4K / 1080p60 flagship)
+  'video/mp4;codecs=avc1.640028,mp4a.40.2', // H.264 High L4.0 (1080p smooth hw decode & Instagram native sweet-spot)
   'video/mp4;codecs=avc1.64002a,mp4a.40.2', // H.264 High L4.2 (1080p60)
-  'video/mp4;codecs=avc1.640028,mp4a.40.2', // H.264 High L4.0 (Instagram native sweet-spot)
   'video/mp4;codecs=avc1.4D4028,mp4a.40.2', // H.264 Main L4.0
+  'video/mp4;codecs=avc1.640033,mp4a.40.2', // H.264 High L5.1 (4K)
   'video/mp4;codecs=avc1.4D401F,mp4a.40.2', // H.264 Main L3.1
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2', // H.264 Baseline
   'video/mp4;codecs=avc1,mp4a',
